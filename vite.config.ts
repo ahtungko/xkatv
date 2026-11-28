@@ -60,6 +60,7 @@ export default defineConfig({
           hash.update(filePath)
           hash.update(readFileSync(filePath))
         }
+        const buildAssetPaths: string[] = []
         for (const fileName of Object.keys(bundle).sort()) {
           if (fileName === 'sw.js') continue
           const output = bundle[fileName]
@@ -69,10 +70,17 @@ export default defineConfig({
           } else {
             hash.update(output.source)
           }
+          if (fileName.startsWith('assets/')) {
+            buildAssetPaths.push(`/${fileName}`)
+          }
         }
 
+        const swBuildId = `${project.version}@${project.builtAt}`
         const swCacheVersion = `xkatv-${project.version}-${hash.digest('hex').slice(0, 12)}`
-        const swSource = swTemplate.replace(/__CACHE_VERSION__/g, swCacheVersion)
+        const swSource = swTemplate
+          .replace(/__CACHE_VERSION__/g, () => swCacheVersion)
+          .replace(/__BUILD_ID__/g, () => swBuildId)
+          .replace(/__BUILD_ASSETS__/g, () => buildAssetPaths.join(','))
         this.emitFile({ type: 'asset', fileName: 'sw.js', source: swSource })
       },
     },

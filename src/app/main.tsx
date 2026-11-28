@@ -13,12 +13,13 @@ import { TooltipProvider } from '@/shared/components/ui/tooltip'
 
 import { Analytics } from '@vercel/analytics/react'
 import { SpeedInsights } from '@vercel/speed-insights/react'
+import { PROJECT } from '@/shared/config/project'
 import { getPublicEnv } from '@/shared/config/runtimeEnv'
 import { registerPreloadRecovery } from '@/shared/lib/preloadRecovery'
 import { registerPwa } from '@/shared/lib/pwa'
 
 registerPreloadRecovery()
-registerPwa()
+registerPwa({ currentBuildId: `${PROJECT.version}@${PROJECT.builtAt}` })
 
 // Capture QR pairing before route/login navigation removes the query string.
 try {

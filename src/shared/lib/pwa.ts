@@ -1,16 +1,20 @@
 import { toast } from 'sonner'
 
 const DEFAULT_UPDATE_INTERVAL_MS = 30 * 60 * 1000
+const DEFAULT_BUILD_ID_TIMEOUT_MS = 500
 const UPDATE_TOAST_ID = 'pwa-update-available'
 
 export interface PwaUpdateNotifier {
   showUpdatePrompt: (onConfirm: () => void) => void
+  dismissUpdatePrompt?: () => void
 }
 
 export interface RegisterPwaOptions {
   swUrl?: string
   enabled?: boolean
   updateIntervalMs?: number
+  currentBuildId?: string
+  buildIdTimeoutMs?: number
   notifier?: PwaUpdateNotifier
   reloadFn?: () => void
   onError?: (error: unknown) => void
@@ -28,6 +32,78 @@ const defaultNotifier: PwaUpdateNotifier = {
       },
     })
   },
+  dismissUpdatePrompt: () => {
+    toast.dismiss(UPDATE_TOAST_ID)
+  },
+}
+
+function collectCurrentPageCacheUrls(): string[] {
+  const urls = new Set<string>(['/index.html', '/runtime-config.js'])
+  if (typeof window === 'undefined') return Array.from(urls)
+
+  const origin = window.location.origin
+  const addIfAsset = (rawUrl: string | null | undefined) => {
+    if (!rawUrl) return
+    try {
+      const parsed = new URL(rawUrl, origin)
+      if (parsed.origin === origin && parsed.pathname.startsWith('/assets/')) {
+        urls.add(`${parsed.pathname}${parsed.search}`)
+      }
+    } catch {
+      /* 忽略非法资源地址 */
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    for (const el of document.querySelectorAll('script[src], link[href]')) {
+      addIfAsset(el.getAttribute('src') ?? el.getAttribute('href'))
+    }
+  }
+
+  if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+    for (const entry of performance.getEntriesByType('resource')) {
+      addIfAsset(entry.name)
+    }
+  }
+
+  return Array.from(urls)
+}
+
+function queryWorkerBuildId(worker: ServiceWorker, timeoutMs: number): Promise<string | null> {
+  if (typeof MessageChannel === 'undefined') {
+    return Promise.resolve(null)
+  }
+
+  return new Promise(resolve => {
+    let settled = false
+    const channel = new MessageChannel()
+
+    const finish = (value: string | null) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timerId)
+      channel.port1.onmessage = null
+      channel.port1.close()
+      resolve(value)
+    }
+
+    const timerId = window.setTimeout(() => finish(null), timeoutMs)
+
+    channel.port1.onmessage = event => {
+      const data = event.data as { type?: unknown; buildId?: unknown } | null
+      if (data && data.type === 'BUILD_ID' && typeof data.buildId === 'string') {
+        finish(data.buildId)
+      } else {
+        finish(null)
+      }
+    }
+
+    try {
+      worker.postMessage({ type: 'GET_BUILD_ID' }, [channel.port2])
+    } catch {
+      finish(null)
+    }
+  })
 }
 
 /**
@@ -38,6 +114,8 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
     swUrl = '/sw.js',
     enabled = import.meta.env.PROD,
     updateIntervalMs = DEFAULT_UPDATE_INTERVAL_MS,
+    currentBuildId,
+    buildIdTimeoutMs = DEFAULT_BUILD_ID_TIMEOUT_MS,
     notifier = defaultNotifier,
     reloadFn = () => window.location.reload(),
     onError,
@@ -57,6 +135,7 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
   let registrationRef: ServiceWorkerRegistration | null = null
   let activePromptWorker: ServiceWorker | null = null
   let controllerActivatedExternally = false
+  const handledWorkers = new WeakSet<ServiceWorker>()
   const promptedWorkers = new WeakSet<ServiceWorker>()
   const observedWorkers = new WeakSet<ServiceWorker>()
   const workerCleanups: Array<() => void> = []
@@ -88,6 +167,33 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
     })
   }
 
+  const handleReadyWorker = (worker: ServiceWorker | null | undefined) => {
+    if (!worker || disposed || handledWorkers.has(worker)) return
+    handledWorkers.add(worker)
+
+    if (!currentBuildId) {
+      promptForWorker(worker)
+      return
+    }
+
+    void queryWorkerBuildId(worker, buildIdTimeoutMs).then(workerBuildId => {
+      if (disposed || worker.state === 'redundant') return
+
+      if (workerBuildId && workerBuildId === currentBuildId) {
+        notifier.dismissUpdatePrompt?.()
+        if (worker.state !== 'activated' && container.controller !== worker) {
+          worker.postMessage({
+            type: 'SKIP_WAITING',
+            migrateUrls: collectCurrentPageCacheUrls(),
+          })
+        }
+        return
+      }
+
+      promptForWorker(worker)
+    })
+  }
+
   const handleControllerChange = () => {
     if (disposed) return
     if (reloading) {
@@ -105,7 +211,7 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
     observedWorkers.add(worker)
 
     if (worker.state === 'installed' && container.controller) {
-      promptForWorker(registrationRef?.waiting ?? worker)
+      handleReadyWorker(registrationRef?.waiting ?? worker)
       return
     }
 
@@ -116,7 +222,7 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
       }
 
       if (worker.state === 'installed' && container.controller) {
-        promptForWorker(registrationRef?.waiting ?? worker)
+        handleReadyWorker(registrationRef?.waiting ?? worker)
       }
 
       if (worker.state === 'activated' || worker.state === 'redundant') {
@@ -164,7 +270,7 @@ export function registerPwa(options: RegisterPwaOptions = {}): () => void {
       registration.addEventListener('updatefound', handleUpdateFound)
 
       if (registration.waiting && container.controller) {
-        promptForWorker(registration.waiting)
+        handleReadyWorker(registration.waiting)
       }
 
       if (registration.installing) {

@@ -1,6 +1,10 @@
 const CACHE_VERSION = '__CACHE_VERSION__'
+const BUILD_ID = '__BUILD_ID__'
 const OFFLINE_URL = '/offline.html'
 const SHELL_URL = '/index.html'
+const BUILD_ASSET_PATHS = new Set(
+  '__BUILD_ASSETS__'.split(',').filter(item => item.startsWith('/assets/')),
+)
 
 const PRECACHE_URLS = [
   OFFLINE_URL,
@@ -19,8 +23,8 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches
-      .keys()
+    preserveCurrentBuildAssets()
+      .then(() => caches.keys())
       .then(keys =>
         Promise.all(keys.filter(key => key !== CACHE_VERSION).map(key => caches.delete(key))),
       )
@@ -28,9 +32,136 @@ self.addEventListener('activate', event => {
   )
 })
 
+function resolveMigratableCacheKey(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null
+  try {
+    const parsed = new URL(rawUrl, self.location.origin)
+    if (parsed.origin !== self.location.origin) return null
+    if (parsed.pathname === SHELL_URL) return SHELL_URL
+    if (parsed.pathname === '/runtime-config.js' || parsed.pathname.startsWith('/assets/')) {
+      return parsed.href
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function preserveCurrentBuildAssets() {
+  if (BUILD_ASSET_PATHS.size === 0) return
+
+  let targetCache
+  let sourceCaches = []
+  try {
+    targetCache = await caches.open(CACHE_VERSION)
+    const keys = await caches.keys()
+    const oldKeys = keys.filter(key => key !== CACHE_VERSION).reverse()
+    sourceCaches = await Promise.all(oldKeys.map(key => caches.open(key)))
+  } catch {
+    return
+  }
+
+  for (const sourceCache of sourceCaches) {
+    if (typeof sourceCache.keys !== 'function' || typeof sourceCache.match !== 'function') continue
+    try {
+      const requests = await sourceCache.keys()
+      for (const req of requests) {
+        const rawUrl = typeof req === 'string' ? req : req && req.url
+        if (!rawUrl) continue
+        const parsed = new URL(rawUrl, self.location.origin)
+        if (parsed.origin !== self.location.origin || !BUILD_ASSET_PATHS.has(parsed.pathname)) {
+          continue
+        }
+
+        const cacheKey = parsed.href
+        if (typeof targetCache.match === 'function') {
+          const existing = await targetCache.match(cacheKey)
+          if (existing) continue
+        }
+
+        const matched = await sourceCache.match(req)
+        if (matched && matched.ok && matched.type === 'basic') {
+          await targetCache.put(cacheKey, matched.clone())
+        }
+      }
+    } catch {
+      // 保留当前构建资源失败不应阻断 activate 清理旧缓存。
+    }
+  }
+}
+
+async function migrateCachedResources(urls) {
+  if (!Array.isArray(urls) || urls.length === 0) return
+
+  let targetCache
+  let sourceCaches = []
+  try {
+    targetCache = await caches.open(CACHE_VERSION)
+    const keys = await caches.keys()
+    const oldKeys = keys.filter(key => key !== CACHE_VERSION).reverse()
+    sourceCaches = await Promise.all(oldKeys.map(key => caches.open(key)))
+  } catch {
+    return
+  }
+
+  for (const rawUrl of urls) {
+    const cacheKey = resolveMigratableCacheKey(rawUrl)
+    if (!cacheKey) continue
+
+    try {
+      if (typeof targetCache.match === 'function') {
+        const existing = await targetCache.match(cacheKey)
+        if (existing) continue
+      }
+
+      let matched
+      for (const sourceCache of sourceCaches) {
+        if (typeof sourceCache.match !== 'function') continue
+        matched = await sourceCache.match(cacheKey)
+        if (matched) break
+      }
+
+      if (!matched) {
+        const fetched = await fetch(cacheKey)
+        if (fetched && fetched.ok && fetched.type === 'basic') {
+          matched = fetched
+        }
+      }
+
+      if (matched && matched.ok && matched.type === 'basic') {
+        await targetCache.put(cacheKey, matched.clone())
+      }
+    } catch {
+      // 迁移失败不应阻断新 Service Worker 激活。
+    }
+  }
+}
+
 self.addEventListener('message', event => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting()
+  if (!event.data || typeof event.data !== 'object') return
+
+  if (event.data.type === 'SKIP_WAITING') {
+    const migrateUrls = Array.isArray(event.data.migrateUrls) ? event.data.migrateUrls : []
+    if (migrateUrls.length === 0) {
+      const result = self.skipWaiting()
+      if (typeof event.waitUntil === 'function' && result) {
+        event.waitUntil(result)
+      }
+      return
+    }
+
+    const task = migrateCachedResources(migrateUrls).finally(() => self.skipWaiting())
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(task)
+    }
+    return
+  }
+
+  if (event.data.type === 'GET_BUILD_ID') {
+    const replyPort = event.ports && event.ports[0]
+    if (replyPort) {
+      replyPort.postMessage({ type: 'BUILD_ID', buildId: BUILD_ID })
+    }
   }
 })
 
