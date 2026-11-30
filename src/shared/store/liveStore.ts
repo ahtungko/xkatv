@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import type { LiveChannel, LiveSubscription } from '@/shared/types/live'
 import { parseInitialLiveSubscriptions } from '@/shared/config/live.config'
 import { parseM3uPlaylist } from '@/features/live/lib/m3uParser'
@@ -61,6 +61,78 @@ async function fetchM3uContent(url: string, proxyUrl?: string): Promise<string> 
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`)
     return res.text()
   }
+}
+
+function stripChannelsFromPersistedState(rawValue: string): string | null {
+  try {
+    const parsed = JSON.parse(rawValue) as {
+      state?: { subscriptions?: LiveSubscription[] }
+      version?: number
+    }
+    if (!parsed?.state?.subscriptions) return null
+    return JSON.stringify({
+      ...parsed,
+      state: {
+        ...parsed.state,
+        subscriptions: parsed.state.subscriptions.map(sub => ({
+          ...sub,
+          channels: [],
+        })),
+      },
+    })
+  } catch {
+    return null
+  }
+}
+
+function getBrowserLocalStorage(): Storage | null {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage?.getItem !== 'function') {
+      return null
+    }
+    return localStorage
+  } catch {
+    return null
+  }
+}
+
+export const safeLiveStorage: StateStorage = {
+  getItem: name => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return null
+    try {
+      return storage.getItem(name)
+    } catch {
+      return null
+    }
+  },
+  setItem: (name, value) => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return
+    try {
+      storage.setItem(name, value)
+    } catch (error) {
+      const compact = stripChannelsFromPersistedState(value)
+      if (compact) {
+        try {
+          storage.setItem(name, compact)
+          return
+        } catch {
+          // Fall through to warning if even compact metadata cannot be persisted
+        }
+      }
+      console.warn('[LiveStore] 持久化订阅缓存失败，已跳过写入 localStorage:', error)
+    }
+  },
+  removeItem: name => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return
+    try {
+      storage.removeItem(name)
+    } catch {
+      /* Storage unavailable */
+    }
+  },
 }
 
 export const useLiveStore = create<LiveState>()(
@@ -336,10 +408,24 @@ export const useLiveStore = create<LiveState>()(
     }),
     {
       name: 'xka-live-store',
+      storage: createJSONStorage(() => safeLiveStorage),
       partialize: state => ({
-        subscriptions: state.subscriptions,
-        cachedChannels: state.cachedChannels,
+        subscriptions: state.subscriptions.map(sub =>
+          sub.isEnabled ? sub : { ...sub, channels: [] },
+        ),
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<LiveState> | undefined
+        const subscriptions = Array.isArray(persisted?.subscriptions)
+          ? persisted.subscriptions
+          : currentState.subscriptions
+        return {
+          ...currentState,
+          ...persisted,
+          subscriptions,
+          cachedChannels: getActiveChannelsFromSubs(subscriptions),
+        }
+      },
     },
   ),
 )

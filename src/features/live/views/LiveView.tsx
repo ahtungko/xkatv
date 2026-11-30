@@ -57,15 +57,24 @@ export default function LiveView() {
     }
   }, [activeChannel, cachedChannels, setActiveChannel])
 
-  // 首次进入页面若没有可用频道，自动拉取环境变量中的订阅并加载频道
+  // 首次进入页面若没有可用频道，或有已启用订阅尚未加载频道，自动拉取并刷新
   useEffect(() => {
     const state = useLiveStore.getState()
-    if (state.cachedChannels.length === 0 && !state.isLoading) {
-      if (state.subscriptions.length === 0) {
+    if (state.isLoading) return
+    if (state.subscriptions.length === 0) {
+      if (state.cachedChannels.length === 0) {
         void state.initializeEnvSubscriptions()
-      } else if (state.subscriptions.some(s => s.isEnabled)) {
-        void refreshAllSubscriptions()
       }
+      return
+    }
+    const hasUnloadedEnabledSub = state.subscriptions.some(
+      s => s.isEnabled && (s.channels?.length ?? 0) === 0,
+    )
+    if (
+      (state.cachedChannels.length === 0 && state.subscriptions.some(s => s.isEnabled)) ||
+      hasUnloadedEnabledSub
+    ) {
+      void refreshAllSubscriptions()
     }
   }, [refreshAllSubscriptions])
 

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useLiveStore } from './liveStore'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { safeLiveStorage, useLiveStore } from './liveStore'
 
 describe('liveStore', () => {
   beforeEach(() => {
@@ -258,3 +258,118 @@ it.each(['refreshSubscription', 'refreshAllSubscriptions'] as const)(
     vi.unstubAllGlobals()
   },
 )
+
+describe('safeLiveStorage & persist merge', () => {
+  const originalLocalStorage = globalThis.localStorage
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: originalLocalStorage,
+      configurable: true,
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('strips subscription channels and saves compact metadata on QuotaExceededError', () => {
+    const store = new Map<string, string>()
+    const setItem = vi.fn((key: string, value: string) => {
+      if (value.length > 200) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+      store.set(key, value)
+    })
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem,
+        removeItem: (key: string) => store.delete(key),
+      },
+      configurable: true,
+    })
+
+    const payload = JSON.stringify({
+      state: {
+        subscriptions: [
+          {
+            id: 'sub_1',
+            name: 'iptv-org',
+            url: 'https://iptv-org.github.io/iptv/languages/zho.m3u',
+            isEnabled: true,
+            channelCount: 2,
+            channels: [
+              { id: 'c1', name: 'Channel 1', group: 'News', url: 'https://example.com/1.m3u8'.repeat(5) },
+              { id: 'c2', name: 'Channel 2', group: 'News', url: 'https://example.com/2.m3u8'.repeat(5) },
+            ],
+          },
+        ],
+      },
+      version: 0,
+    })
+
+    expect(() => safeLiveStorage.setItem('xka-live-store', payload)).not.toThrow()
+    expect(setItem).toHaveBeenCalledTimes(2)
+
+    const saved = JSON.parse(store.get('xka-live-store') || '{}')
+    expect(saved.state.subscriptions[0]).toMatchObject({
+      id: 'sub_1',
+      name: 'iptv-org',
+      channelCount: 2,
+      channels: [],
+    })
+  })
+
+  it('rebuilds cachedChannels on rehydration without persisting duplicate cachedChannels', async () => {
+    const store = new Map<string, string>()
+    store.set(
+      'xka-live-store',
+      JSON.stringify({
+        state: {
+          subscriptions: [
+            {
+              id: 'sub_a',
+              name: 'Source A',
+              url: 'https://example.com/a.m3u',
+              isEnabled: true,
+              channelCount: 1,
+              channels: [{ id: 'ch_1', name: 'CCTV-1', group: '央视', url: 'https://example.com/1.m3u8' }],
+            },
+            {
+              id: 'sub_b',
+              name: 'Source B',
+              url: 'https://example.com/b.m3u',
+              isEnabled: false,
+              channelCount: 1,
+              channels: [{ id: 'ch_2', name: 'Hidden', group: '其他', url: 'https://example.com/2.m3u8' }],
+            },
+          ],
+        },
+        version: 0,
+      }),
+    )
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
+      configurable: true,
+    })
+
+    await useLiveStore.persist.rehydrate()
+    const state = useLiveStore.getState()
+    expect(state.cachedChannels).toHaveLength(1)
+    expect(state.cachedChannels[0]).toMatchObject({
+      id: 'sub_a_ch_1',
+      name: 'CCTV-1',
+      subscriptionId: 'sub_a',
+    })
+
+    // Trigger persistence and ensure cachedChannels is omitted and disabled sub channels are stripped
+    useLiveStore.getState().updateSubscription('sub_b', { name: 'Source B Updated' })
+    const persisted = JSON.parse(store.get('xka-live-store') || '{}')
+    expect(persisted.state.cachedChannels).toBeUndefined()
+    expect(persisted.state.subscriptions.find((s: { id: string }) => s.id === 'sub_b')?.channels).toEqual([])
+  })
+})
