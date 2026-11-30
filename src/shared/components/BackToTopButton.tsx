@@ -4,6 +4,8 @@ import { ChevronUp } from 'lucide-react'
 import { useLocation } from 'react-router'
 import { Button } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib'
+import { useAuthStore } from '@/shared/store/authStore'
+import { useSettingStore } from '@/shared/store/settingStore'
 
 interface BackToTopButtonProps {
   /** 触发显示按钮的滚动阈值（像素） */
@@ -35,6 +37,9 @@ export default function BackToTopButton({
   className,
 }: BackToTopButtonProps) {
   const location = useLocation()
+  const isTvCastEnabled = useSettingStore(state => state.system.isTvCastEnabled)
+  const isAdmin = useAuthStore(state => state.account?.role === 'admin')
+  const hasFloatingTvControl = isTvCastEnabled || isAdmin
   const [scrollTarget, setScrollTarget] = useState<HTMLElement | Window | null>(null)
   const [visible, setVisible] = useState(false)
 
@@ -74,7 +79,8 @@ export default function BackToTopButton({
   return (
     <div
       className={cn(
-        'pointer-events-none absolute right-4 bottom-6 z-40 md:right-6 md:bottom-8',
+        'pointer-events-none absolute right-4 z-40 md:right-6',
+        hasFloatingTvControl ? 'bottom-34 md:bottom-20' : 'bottom-20 md:bottom-8',
         className,
       )}
     >

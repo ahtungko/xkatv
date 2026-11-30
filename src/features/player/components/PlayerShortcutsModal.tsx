@@ -22,7 +22,7 @@ const CATEGORY_META: Array<{ key: PlayerShortcutItem['category']; title: string 
 export function PlayerShortcutsModal({ open, onOpenChange }: PlayerShortcutsModalProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[85vh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <Keyboard className="size-4 text-primary" />

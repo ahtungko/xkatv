@@ -63,7 +63,7 @@ export function GlobalTvCastControl() {
           </Button>
         </SheetContent>
       </Sheet>
-      <div className="bg-background fixed right-4 bottom-20 z-40 flex max-w-[90vw] items-center gap-2 rounded-full p-1 shadow-md md:bottom-6">
+      <div className="bg-background fixed right-4 bottom-20 z-40 flex max-w-[90vw] items-center gap-2 rounded-full p-1 shadow-md md:right-6 md:bottom-6">
         <Button
           className="min-w-0 truncate rounded-full"
           variant="secondary"
