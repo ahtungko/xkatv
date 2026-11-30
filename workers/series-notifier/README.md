@@ -1,6 +1,6 @@
 # Cloudflare Worker 追剧更新定时推送（Series Notifier）
 
-该独立 Worker 通过 Cloudflare **Cron Trigger** 定时检查 Supabase 中已开启追更的剧集是否有新集更新，并将结果汇总推送至用户配置的 **Telegram / Discord / 自定义 Webhook**。
+该独立 Worker 通过 Cloudflare **Cron Trigger** 定时检查 Supabase 中已开启追更的剧集是否有新集更新，并将结果汇总推送至用户配置的 **Telegram / Discord / Bark / 自定义 Webhook**。
 
 > ✅ **支持部署在任意独立 Cloudflare 账号（小号）**，无需与主站同账号，完全隔离配额。
 
@@ -21,6 +21,7 @@
 在 Supabase SQL Editor 中执行：
 
 - `supabase/migrations/202611270001_series_push_notifications.sql`
+- `supabase/migrations/202612010001_series_push_bark.sql`（Bark 推送支持）
 
 （需先完成基础同步与 `202610190001_series_notifications.sql` 迁移。）
 

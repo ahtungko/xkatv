@@ -5,7 +5,7 @@ import Artplayer from 'artplayer'
 
 import type Hls from 'hls.js'
 import type { HlsConfig } from 'hls.js'
-import { Check, ChevronDown, Clipboard, EyeOff, Tv, Users, X } from 'lucide-react'
+import { Check, ChevronDown, Clipboard, EyeOff, Keyboard, Tv, Users, X } from 'lucide-react'
 import { type DetailResult } from '@xkatv/cms-core'
 import { createM3u8Processor, createHlsLoaderClass } from '@xkatv/cms-core/m3u8'
 import { Button } from '@/shared/components/ui/button'
@@ -33,6 +33,7 @@ import { usePrivateModeStore } from '@/shared/store'
 import { useDocumentTitle, useCmsClient } from '@/shared/hooks'
 import { useTmdbEnabled } from '@/shared/hooks/useTmdbMode'
 import { cn } from '@/shared/lib/utils'
+import { loadHlsConstructor, type HlsConstructor } from '@/shared/lib/hls'
 import { buildCmsPlayPath, buildTmdbDetailPath, buildTmdbPlayPath } from '@/shared/lib/routes'
 import { getHistoryItemKey, isTmdbHistoryItem } from '@/shared/lib/viewingHistory'
 import { ConfirmModal } from '@/shared/components/common/ConfirmModal'
@@ -57,6 +58,8 @@ import {
   WatchPartyChatOverlay,
   WatchPartyInlineBar,
   TvCastModal,
+  SleepTimerControl,
+  PlayerShortcutsModal,
 } from '@/features/player/components'
 import {
   useEpisodePagination,
@@ -64,6 +67,8 @@ import {
   useTmdbPlayback,
   useWatchParty,
   useTvCast,
+  useSleepTimer,
+  usePlayerShortcuts,
 } from '@/features/player/hooks'
 import { type TvCastMediaPayload } from '@/features/player/lib/tvCastProtocol'
 import {
@@ -97,24 +102,9 @@ interface PlayerTransientNotice {
 }
 
 const m3u8Processor = createM3u8Processor({ filterAds: true })
-type HlsConstructor = (typeof import('hls.js'))['default']
 const BETTER_SOURCE_NOTICE_DURATION = 8000
 
-let hlsConstructorPromise: Promise<HlsConstructor> | null = null
 let customHlsLoaderClass: ReturnType<typeof createHlsLoaderClass> | null = null
-
-const getHlsConstructor = async (): Promise<HlsConstructor> => {
-  if (!hlsConstructorPromise) {
-    hlsConstructorPromise = import('hls.js/dist/hls.light.mjs')
-      .then(module => module.default as HlsConstructor)
-      .catch(error => {
-        hlsConstructorPromise = null
-        throw error
-      })
-  }
-
-  return hlsConstructorPromise
-}
 
 const getCustomHlsLoaderClass = (HlsClass: HlsConstructor) => {
   if (!customHlsLoaderClass) {
@@ -769,6 +759,33 @@ export default function UnifiedPlayer() {
     partyRef.current = party
   }, [party])
 
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+
+  const sleepTimer = useSleepTimer({
+    art: activeArt,
+    preferredLoop: playback.isLoopEnabled,
+    onCountdownExpired: () => {
+      const art = playerRef.current
+      if (art) {
+        if (!art.video?.paused) art.pause()
+        if (art.fullscreen) art.fullscreen = false
+      }
+      toast.info('睡眠定时器已到期，已自动暂停播放')
+      showPlayerNotice('睡眠定时器已到期，已自动暂停播放')
+    },
+    onEndOfEpisodeStopped: () => {
+      toast.info('睡眠定时器：本集已播完，已停止续播')
+      showPlayerNotice('睡眠定时器：本集已播完，已停止续播')
+    },
+  })
+
+  const consumeSleepEndRef = useRef(sleepTimer.consumeEndOfEpisode)
+  const sleepTimerModeRef = useRef(sleepTimer.mode)
+  useEffect(() => {
+    consumeSleepEndRef.current = sleepTimer.consumeEndOfEpisode
+    sleepTimerModeRef.current = sleepTimer.mode
+  }, [sleepTimer.consumeEndOfEpisode, sleepTimer.mode])
+
   const buildCurrentPlayPathWithParty = useCallback(
     (
       episodeIndex: number,
@@ -870,6 +887,29 @@ export default function UnifiedPlayer() {
   ])
 
   const playerRef = useRef<Artplayer | null>(null)
+
+  const isPartyPlaybackLocked =
+    party.isPartyActive &&
+    !party.isHost &&
+    (party.mode === 'host_only' || party.mode === 'guest_cinema')
+
+  usePlayerShortcuts({
+    enabled: true,
+    playerRef,
+    isHelpOpen: shortcutsOpen,
+    isPlaybackLocked: isPartyPlaybackLocked,
+    isPipEnabled: playback.isPipEnabled,
+    canPrevEpisode: selectedEpisode > 0,
+    canNextEpisode: selectedEpisode < episodes.length - 1,
+    onPrevEpisode: () => {
+      if (selectedEpisode > 0) handlePartySelectEpisode(selectedEpisode - 1)
+    },
+    onNextEpisode: () => {
+      if (selectedEpisode < episodes.length - 1) handlePartySelectEpisode(selectedEpisode + 1)
+    },
+    onToggleHelp: () => setShortcutsOpen(prev => !prev),
+    onNotice: message => showPlayerNotice(message),
+  })
   const containerRef = useRef<HTMLDivElement>(null)
   const handleVolumeGestureChange = useCallback((volume: number) => {
     if (gestureVolumeTimerRef.current) {
@@ -960,7 +1000,7 @@ export default function UnifiedPlayer() {
       autoMini: false, // 内置 autoMini 监听 window.scroll，在 ScrollArea 布局下失效，改用手动实现
       screenshot: playbackRef.current.isScreenshotEnabled,
       setting: true,
-      loop: playbackRef.current.isLoopEnabled,
+      loop: playbackRef.current.isLoopEnabled && sleepTimerModeRef.current !== 'end_of_episode',
       flip: true,
       playbackRate: true,
       aspectRatio: true,
@@ -987,7 +1027,7 @@ export default function UnifiedPlayer() {
           const artWithHls = art as ArtplayerWithHls
           void (async () => {
             try {
-              const HlsClass = await getHlsConstructor()
+              const HlsClass = await loadHlsConstructor()
               if (playerRef.current !== art) return
 
               if (HlsClass.isSupported()) {
@@ -1258,6 +1298,7 @@ export default function UnifiedPlayer() {
     art.on('video:ended', () => {
       if (!leaseController.currentLease()) return
       addHistorySnapshot()
+      if (consumeSleepEndRef.current()) return
       nextEpisode()
     })
     art.on('video:error', addHistorySnapshot)
@@ -2011,6 +2052,7 @@ export default function UnifiedPlayer() {
           onPlayPrevEpisode={tvCast.onPlayPrevEpisode}
           onPlayNextEpisode={tvCast.onPlayNextEpisode}
         />
+        <PlayerShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         <div className="min-w-0 space-y-3">
           {playbackNotice && (
             <p className="rounded-lg border px-3 py-2 text-sm" role="status">
@@ -2083,6 +2125,44 @@ export default function UnifiedPlayer() {
                         : '投屏到电视'}
                   </span>
                 </Button>
+
+                <SleepTimerControl
+                  mode={sleepTimer.mode}
+                  formattedRemaining={sleepTimer.formattedRemaining}
+                  hasMultipleEpisodes={episodes.length > 1}
+                  onStartCountdown={minutes => {
+                    sleepTimer.startCountdown(minutes)
+                    toast.success(`已开启睡眠定时：${minutes} 分钟后暂停播放`)
+                  }}
+                  onExtendCountdown={minutes => {
+                    sleepTimer.extendCountdown(minutes)
+                    toast.success(`睡眠定时已延长 ${minutes} 分钟`)
+                  }}
+                  onStartEndOfEpisode={() => {
+                    sleepTimer.startEndOfEpisode()
+                    toast.success('已开启睡眠定时：本集播完后停止')
+                  }}
+                  onCancel={() => {
+                    sleepTimer.cancelTimer()
+                    toast.info('已取消睡眠定时')
+                  }}
+                />
+
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="hidden size-8 shrink-0 rounded-full px-0 text-muted-foreground hover:bg-white/10 hover:text-foreground md:inline-flex"
+                      onClick={() => setShortcutsOpen(true)}
+                      aria-label="键盘快捷键"
+                    >
+                      <Keyboard className="size-4" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>快捷键说明（按 ?）</TooltipContent>
+                </Tooltip>
 
                 {isAdmin && (
                   <Tooltip>

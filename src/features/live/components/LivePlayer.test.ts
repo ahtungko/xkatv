@@ -57,11 +57,14 @@ async function mount() {
 }
 it('exposes retry after a fatal manifest failure and recreates the player', async () => {
   await mount()
-  mocks.options[0].customType.m3u8(
-    document.createElement('video'),
-    'http://origin.test/live.m3u8',
-    { on() {} },
-  )
+  await act(async () => {
+    mocks.options[0].customType.m3u8(
+      document.createElement('video'),
+      'http://origin.test/live.m3u8',
+      { on() {} },
+    )
+    await Promise.resolve()
+  })
   await act(async () => mocks.listeners[0]('error', { fatal: true, type: 'network' }))
   expect(container.textContent).toContain('重试连接')
   await act(async () => container.querySelector('button')!.click())
@@ -72,7 +75,10 @@ it('requests recursive proxy rewriting for native HLS', async () => {
   mocks.native = true
   await mount()
   const video = { canPlayType: () => 'probably', src: '' }
-  mocks.options[0].customType.m3u8(video, 'http://origin.test/live.m3u8', {})
+  await act(async () => {
+    mocks.options[0].customType.m3u8(video, 'http://origin.test/live.m3u8', {})
+    await Promise.resolve()
+  })
   const url = new URL(video.src)
   expect(url.searchParams.get('native')).toBe('1')
   expect(url.searchParams.get('url')).toBe('http://origin.test/live.m3u8')

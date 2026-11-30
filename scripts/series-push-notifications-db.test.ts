@@ -18,6 +18,10 @@ const pushMigration = readFileSync(
   new URL('../supabase/migrations/202611270001_series_push_notifications.sql', import.meta.url),
   'utf8',
 )
+const barkMigration = readFileSync(
+  new URL('../supabase/migrations/202612010001_series_push_bark.sql', import.meta.url),
+  'utf8',
+)
 
 let db: PGlite
 
@@ -99,6 +103,7 @@ beforeAll(async () => {
   await db.exec(userSyncMigration)
   await db.exec(seriesNotificationsMigration)
   await db.exec(pushMigration)
+  await db.exec(barkMigration)
 }, 45000)
 
 beforeEach(async () => {
@@ -155,10 +160,10 @@ describe('外部推送通知 PostgreSQL 迁移与 RPC', () => {
     // Alice enabled Telegram; Bob enabled Discord but his account will be disabled
     await db.query(
       `insert into public.user_notification_channels
-        (user_id, enabled, telegram_enabled, telegram_bot_token, telegram_chat_id, discord_enabled, discord_mode, discord_webhook_url, discord_bot_token, discord_user_id)
+        (user_id, enabled, telegram_enabled, telegram_bot_token, telegram_chat_id, discord_enabled, discord_mode, discord_webhook_url, discord_bot_token, discord_user_id, bark_enabled, bark_url)
        values
-        ($1, true, true, '123:tok', '111', true, 'dm', '', 'bot-tok-alice', '123456789012345678'),
-        ($2, true, false, '', '', true, 'webhook', 'https://discord.com/api/webhooks/1/a', '', '')`,
+        ($1, true, true, '123:tok', '111', true, 'dm', '', 'bot-tok-alice', '123456789012345678', true, 'https://api.day.app/AliceKey'),
+        ($2, true, false, '', '', true, 'webhook', 'https://discord.com/api/webhooks/1/a', '', '', false, '')`,
       [alice, bob],
     )
     await db.query('update public.user_accounts set enabled = false where id = $1', [bob])
@@ -264,6 +269,8 @@ describe('外部推送通知 PostgreSQL 迁移与 RPC', () => {
           discord_mode: string
           discord_bot_token: string
           discord_user_id: string
+          bark_enabled: boolean
+          bark_url: string
         }>
         items: Array<{ vod_id: string; title: string; resource_hash: string; user_id: string }>
       }
@@ -274,6 +281,8 @@ describe('外部推送通知 PostgreSQL 迁移与 RPC', () => {
     expect(channels[0].discord_mode).toBe('dm')
     expect(channels[0].discord_bot_token).toBe('bot-tok-alice')
     expect(channels[0].discord_user_id).toBe('123456789012345678')
+    expect(channels[0].bark_enabled).toBe(true)
+    expect(channels[0].bark_url).toBe('https://api.day.app/AliceKey')
     expect(items.map(i => i.vod_id).sort()).toEqual(['101', '202'])
     expect(items.find(i => i.vod_id === '101')?.title).toBe('三体')
 
@@ -312,7 +321,8 @@ describe('外部推送通知 PostgreSQL 迁移与 RPC', () => {
     expect(updatedRow.title).toBe('三体（正片）')
     expect(updatedRow.last_checked_at).not.toBeNull()
 
-    // Migration is idempotent
+    // Migrations are idempotent
     await db.exec(pushMigration)
+    await db.exec(barkMigration)
   })
 })

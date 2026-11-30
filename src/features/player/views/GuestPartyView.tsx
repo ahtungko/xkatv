@@ -13,6 +13,7 @@ import {
 import Artplayer from 'artplayer'
 import type { HlsConfig } from 'hls.js'
 import { createHlsLoaderClass, createM3u8Processor } from '@xkatv/cms-core/m3u8'
+import { loadHlsConstructor } from '@/shared/lib/hls'
 import { syncClient } from '@/shared/sync/client'
 import { useAuthStore } from '@/shared/store/authStore'
 import { Button } from '@/shared/components/ui/button'
@@ -520,9 +521,7 @@ export default function GuestPartyView() {
 
     const initPlayer = async () => {
       try {
-        const HlsClass = await import('hls.js/dist/hls.light.mjs').then(
-          m => m.default as typeof import('hls.js')['default'],
-        )
+        const HlsClass = await loadHlsConstructor()
         if (isDestroyed || !containerRef.current) return
         setFilterUnavailable(adFilteringEnabled && !HlsClass.isSupported())
 

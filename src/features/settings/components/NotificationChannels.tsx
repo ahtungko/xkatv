@@ -38,7 +38,7 @@ export default function NotificationChannels() {
         const { data, error } = await syncClient
           .from('user_notification_channels')
           .select(
-            'enabled,telegram_enabled,telegram_bot_token,telegram_chat_id,discord_enabled,discord_mode,discord_webhook_url,discord_bot_token,discord_user_id,webhook_enabled,webhook_url,webhook_secret',
+            'enabled,telegram_enabled,telegram_bot_token,telegram_chat_id,discord_enabled,discord_mode,discord_webhook_url,discord_bot_token,discord_user_id,bark_enabled,bark_url,webhook_enabled,webhook_url,webhook_secret',
           )
           .eq('user_id', account.id)
           .maybeSingle()
@@ -81,9 +81,10 @@ export default function NotificationChannels() {
       const checks: NotificationChannelType[] = []
       if (config.telegram_enabled) checks.push('telegram')
       if (config.discord_enabled) checks.push('discord')
+      if (config.bark_enabled) checks.push('bark')
       if (config.webhook_enabled) checks.push('webhook')
       if (checks.length === 0) {
-        toast.error('请至少启用一个推送通道（Telegram、Discord 或自定义 Webhook）')
+        toast.error('请至少启用一个推送通道（Telegram、Discord、Bark 或自定义 Webhook）')
         return
       }
       for (const ch of checks) {
@@ -151,6 +152,7 @@ export default function NotificationChannels() {
       const labels: Record<NotificationChannelType, string> = {
         telegram: 'Telegram',
         discord: 'Discord',
+        bark: 'Bark',
         webhook: 'Webhook',
       }
       toast.success(`${labels[channel]} 测试通知已发送，请查收`)
@@ -168,7 +170,7 @@ export default function NotificationChannels() {
       title="追剧外部推送"
       icon={<Bell className="size-4" />}
       tone="amber"
-      description="后台定时检查已追更剧集，发现新集时自动推送至 Telegram、Discord 或自定义 Webhook。"
+      description="后台定时检查已追更剧集，发现新集时自动推送至 Telegram、Discord、Bark 或自定义 Webhook。"
     >
       {loading ? (
         <div className="text-muted-foreground flex items-center gap-2 py-2 text-sm">
@@ -347,6 +349,51 @@ export default function NotificationChannels() {
                     <Send className="size-3.5" />
                   )}
                   发送 Discord 测试
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {/* Bark (iOS) */}
+          <div className="space-y-3 rounded-xl border border-border/50 bg-muted/20 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium">Bark（iOS 极简推送）</p>
+                <p className="text-muted-foreground text-xs">
+                  打开 iOS Bark App 复制专属推送地址（支持官方 api.day.app 或自建 Bark 服务）。
+                </p>
+              </div>
+              <Switch
+                checked={config.bark_enabled}
+                onCheckedChange={checked => update({ bark_enabled: checked })}
+              />
+            </div>
+            {config.bark_enabled && (
+              <div className="space-y-3 pt-1">
+                <label className="block space-y-1.5 text-xs">
+                  <span className="text-muted-foreground">Bark 推送地址</span>
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    placeholder="https://api.day.app/你的DeviceKey"
+                    value={config.bark_url}
+                    onChange={e => update({ bark_url: e.target.value })}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={testing !== null}
+                  onClick={() => void handleTest('bark')}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  {testing === 'bark' ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Send className="size-3.5" />
+                  )}
+                  发送 Bark 测试
                 </Button>
               </div>
             )}

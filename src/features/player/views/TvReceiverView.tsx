@@ -4,9 +4,10 @@ import { castRpc, openCastSession, mediaIdentity, type CastSession } from '../li
 import { useState, useEffect, useRef, useCallback } from 'react'
 import QRCode from 'qrcode'
 import Artplayer from 'artplayer'
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import type { HlsConfig } from 'hls.js'
 import { createHlsLoaderClass, createM3u8Processor } from '@xkatv/cms-core/m3u8'
+import { loadFullHlsConstructor } from '@/shared/lib/hls'
 import { type TvCastMediaPayload, type TvCastMessage } from '../lib/tvCastProtocol'
 import { Tv, QrCode, AlertTriangle, RefreshCw, Sparkles } from 'lucide-react'
 import { Button } from '@/shared/components/ui/button'
@@ -299,35 +300,49 @@ export default function TvReceiverView() {
       customType: {
         m3u8: (video: HTMLMediaElement, url: string, player: Artplayer) => {
           const playerWithHls = player as ArtplayerWithHls
-          if (Hls.isSupported()) {
-            if (playerWithHls.hls) playerWithHls.hls.destroy()
-            const hlsConfig: Partial<HlsConfig> = currentMedia.adFilteringEnabled
-              ? {
-                  loader: createHlsLoaderClass({
-                    Hls,
-                    m3u8Processor,
-                  }) as unknown as typeof Hls.DefaultConfig.loader,
-                }
-              : {}
+          void (async () => {
+            try {
+              const HlsClass = await loadFullHlsConstructor()
+              if (artRef.current !== player) return
 
-            const hls = new Hls({
-              ...hlsConfig,
-              enableWorker: true,
-              lowLatencyMode: false,
-            })
-            hls.loadSource(url)
-            hls.attachMedia(video)
-            playerWithHls.hls = hls
+              if (HlsClass.isSupported()) {
+                if (playerWithHls.hls) playerWithHls.hls.destroy()
+                const hlsConfig: Partial<HlsConfig> = currentMedia.adFilteringEnabled
+                  ? {
+                      loader: createHlsLoaderClass({
+                        Hls: HlsClass,
+                        m3u8Processor,
+                      }) as unknown as typeof HlsClass.DefaultConfig.loader,
+                    }
+                  : {}
 
-            hls.on(Hls.Events.ERROR, (_evt, data) => {
-              if (data.fatal) {
-                console.error('[TvReceiver] HLS fatal error:', data)
-                showOsd('视频加载失败，请在手机上尝试更换视频源')
+                const hls = new HlsClass({
+                  ...hlsConfig,
+                  enableWorker: true,
+                  lowLatencyMode: false,
+                })
+                hls.loadSource(url)
+                hls.attachMedia(video)
+                playerWithHls.hls = hls
+
+                hls.on(HlsClass.Events.ERROR, (_evt, data) => {
+                  if (data.fatal) {
+                    console.error('[TvReceiver] HLS fatal error:', data)
+                    showOsd('视频加载失败，请在手机上尝试更换视频源')
+                  }
+                })
+              } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                video.src = url
               }
-            })
-          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-            video.src = url
-          }
+            } catch (loadError) {
+              console.error('[TvReceiver] 加载 HLS 播放内核失败:', loadError)
+              if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                video.src = url
+              } else {
+                showOsd('播放内核加载失败，请重试')
+              }
+            }
+          })()
         },
       },
     }) as ArtplayerWithHls

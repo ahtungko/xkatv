@@ -338,6 +338,21 @@ function isAllowedDiscordWebhookUrl(raw) {
   }
 }
 
+function normalizeBarkUrl(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '')
+}
+
+function isAllowedBarkUrl(raw) {
+  const normalized = normalizeBarkUrl(raw)
+  if (!isAllowedWebhookUrl(normalized)) return false
+  try {
+    const parsed = new URL(normalized)
+    return parsed.pathname.split('/').filter(Boolean).length >= 1
+  } catch {
+    return false
+  }
+}
+
 function rowHasDiscordDm(row) {
   return (
     Boolean(row.discord_enabled) &&
@@ -359,6 +374,7 @@ function countEnabledChannels(row) {
   ) {
     count += 1
   }
+  if (row.bark_enabled && isAllowedBarkUrl(row.bark_url)) count += 1
   if (row.webhook_enabled && isAllowedWebhookUrl(row.webhook_url)) count += 1
   return count
 }
@@ -587,6 +603,49 @@ async function deliverUserDigest(channelRow, items, budget) {
         else sent += 1
       } catch (err) {
         errors.push(`discord:${err.message}`)
+      }
+    }
+  }
+
+  if (channelRow.bark_enabled && isAllowedBarkUrl(channelRow.bark_url)) {
+    if (budget.remaining <= 0) {
+      errors.push('bark:budget_exhausted')
+    } else {
+      try {
+        const bodyLines = items
+          .map(
+            item =>
+              `《${item.title}》新增 ${formatEpisodeList(item.newEpisodes)}（当前共 ${item.totalEpisodes} 集）`,
+          )
+          .join('\n')
+        const res = await budget.fetch(normalizeBarkUrl(channelRow.bark_url), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'User-Agent': 'xkaTV-SeriesNotifier/1.0',
+          },
+          redirect: 'manual',
+          body: JSON.stringify({
+            title: '📺 xkaTV 追剧更新提醒',
+            body: bodyLines,
+            group: 'xkaTV',
+          }),
+          signal: AbortSignal.timeout(10_000),
+        })
+        const raw = await res.text().catch(() => '')
+        let apiFailed = !res.ok || (res.status >= 300 && res.status < 400)
+        if (!apiFailed && raw) {
+          try {
+            const parsed = JSON.parse(raw)
+            if (typeof parsed?.code === 'number' && parsed.code !== 200) apiFailed = true
+          } catch {
+            // Non-JSON 2xx body treated as success
+          }
+        }
+        if (apiFailed) errors.push(`bark:${res.status}`)
+        else sent += 1
+      } catch (err) {
+        errors.push(`bark:${err.message}`)
       }
     }
   }

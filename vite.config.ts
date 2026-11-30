@@ -103,8 +103,9 @@ export default defineConfig({
             return 'react-vendor'
           }
 
-          // 播放器相关（拆分大包，避免单 chunk 过大）
+          // 播放器相关（拆分大包，区分精简版与完整版 hls.js，避免互相拖累加载体积）
           if (id.includes('/artplayer/')) return 'artplayer-vendor'
+          if (id.includes('/hls.js/dist/hls.light')) return 'hls-light-vendor'
           if (id.includes('/hls.js/')) return 'hls-vendor'
 
           // UI 与动效

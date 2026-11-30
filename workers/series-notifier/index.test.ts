@@ -325,4 +325,71 @@ describe('runSeriesCheck end-to-end', () => {
     expect(summary.notifiedUsers).toBe(1)
     expect(summary.errors).toEqual([])
   })
+
+  it('delivers Bark digest notification cleanly', async () => {
+    const barkCalls: Array<{ url: string; body: string }> = []
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/rest/v1/rpc/get_due_series_notifications')) {
+        return Response.json({
+          channels: [
+            {
+              user_id: 'u1',
+              telegram_enabled: false,
+              telegram_bot_token: '',
+              telegram_chat_id: '',
+              discord_enabled: false,
+              discord_mode: 'webhook',
+              discord_webhook_url: '',
+              discord_bot_token: '',
+              discord_user_id: '',
+              bark_enabled: true,
+              bark_url: 'https://api.day.app/MyBarkKey/',
+              webhook_enabled: false,
+              webhook_url: '',
+              webhook_secret: '',
+            },
+          ],
+          items: [duePayload.items[0]],
+        })
+      }
+      if (url.includes('/rest/v1/rpc/batch_update_series_notifications')) {
+        return Response.json(1)
+      }
+      if (url.startsWith('https://cms.example.com')) {
+        return Response.json({
+          list: [
+            {
+              vod_id: '101',
+              vod_name: '剧集A',
+              vod_remarks: '更新至第3集',
+              vod_play_from: 'm3u8',
+              vod_play_url:
+                '第01集$https://v/1.m3u8#第02集$https://v/2.m3u8#第03集$https://v/3.m3u8',
+            },
+          ],
+        })
+      }
+      if (url === 'https://api.day.app/MyBarkKey') {
+        barkCalls.push({ url, body: String(init?.body || '') })
+        return Response.json({ code: 200, message: 'success' })
+      }
+      return Response.json({ ok: true })
+    })
+
+    const summary = await runSeriesCheck(
+      {
+        SUPABASE_URL: 'https://proj.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+        CMS_SOURCES_JSON: JSON.stringify({ src1: 'https://cms.example.com/api.php/provide/vod' }),
+      },
+      mockFetch as unknown as typeof fetch,
+    )
+
+    expect(barkCalls).toHaveLength(1)
+    expect(barkCalls[0].body).toContain('剧集A')
+    expect(barkCalls[0].body).toContain('"group":"xkaTV"')
+    expect(summary.notifiedUsers).toBe(1)
+    expect(summary.errors).toEqual([])
+  })
 })

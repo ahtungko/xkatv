@@ -3,8 +3,10 @@ import {
   DEFAULT_NOTIFICATION_CHANNELS,
   formatDigestText,
   formatEpisodeList,
+  isAllowedBarkUrl,
   isAllowedDiscordWebhookUrl,
   isAllowedWebhookUrl,
+  sendBarkNotification,
   sendDiscordDm,
   sendDiscordWebhook,
   sendGenericWebhook,
@@ -66,6 +68,22 @@ describe('notification-channels validation', () => {
         discord_user_id: 'not-a-snowflake',
       }),
     ).toContain('User ID')
+    expect(isAllowedBarkUrl('https://api.day.app/AbCdEf123456/')).toBe(true)
+    expect(isAllowedBarkUrl('https://bark.example.com/mykey')).toBe(true)
+    expect(isAllowedBarkUrl('https://api.day.app/')).toBe(false)
+    expect(isAllowedBarkUrl('http://127.0.0.1/mykey')).toBe(false)
+    expect(
+      validateChannelConfig('bark', {
+        ...DEFAULT_NOTIFICATION_CHANNELS,
+        bark_url: 'https://api.day.app/AbCdEf123456/',
+      }),
+    ).toBeNull()
+    expect(
+      validateChannelConfig('bark', {
+        ...DEFAULT_NOTIFICATION_CHANNELS,
+        bark_url: 'https://api.day.app/',
+      }),
+    ).toContain('Bark')
     expect(
       validateChannelConfig('webhook', {
         ...DEFAULT_NOTIFICATION_CHANNELS,
@@ -148,5 +166,23 @@ describe('notification-channels formatting and delivery', () => {
       Authorization: 'Bot MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.abcdefgh1234567890',
       'User-Agent': 'DiscordBot (https://github.com/ahtungko/xkatv, 1.2.6)',
     })
+  })
+
+  it('sends Bark push with trimmed trailing slash and checks Bark error code', async () => {
+    const okFetch = vi.fn().mockResolvedValue(Response.json({ code: 200, message: 'success' }))
+    await sendBarkNotification('https://api.day.app/MyDeviceKey///', '标题', '正文', okFetch)
+    expect(okFetch).toHaveBeenCalledTimes(1)
+    expect(okFetch.mock.calls[0][0]).toBe('https://api.day.app/MyDeviceKey')
+    expect((okFetch.mock.calls[0][1] as RequestInit).redirect).toBe('manual')
+    expect(JSON.parse(String((okFetch.mock.calls[0][1] as RequestInit).body))).toEqual({
+      title: '标题',
+      body: '正文',
+      group: 'xkaTV',
+    })
+
+    const badFetch = vi.fn().mockResolvedValue(Response.json({ code: 400, message: 'invalid key' }))
+    await expect(
+      sendBarkNotification('https://api.day.app/BadKey', '标题', '正文', badFetch),
+    ).rejects.toThrow('invalid key')
   })
 })

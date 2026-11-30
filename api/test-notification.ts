@@ -2,6 +2,7 @@ import type { ApiRequest, ApiResponse } from '../shared/serverless-http.js'
 import { createClient } from '@supabase/supabase-js'
 import { accountSchema } from '../shared/account-rules.js'
 import {
+  sendBarkNotification,
   sendDiscordDm,
   sendDiscordWebhook,
   sendGenericWebhook,
@@ -78,6 +79,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           `账号「${account.data.username}」已成功连接 Discord 追剧推送通道。\n发送时间：${nowText}`,
         )
       }
+    } else if (channel === 'bark') {
+      await sendBarkNotification(
+        config.bark_url,
+        '📺 xkaTV 测试通知',
+        `账号「${account.data.username}」已成功连接 Bark 追剧推送通道。\n发送时间：${nowText}`,
+      )
     } else {
       await sendGenericWebhook(
         config.webhook_url,

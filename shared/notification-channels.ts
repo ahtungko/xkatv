@@ -61,6 +61,23 @@ export function isAllowedDiscordWebhookUrl(raw: string): boolean {
   return /^\/api\/(v\d+\/)?webhooks\/[^/]+\/[^/]+/i.test(parsed.pathname)
 }
 
+export function normalizeBarkUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '')
+}
+
+export function isAllowedBarkUrl(raw: string): boolean {
+  const normalized = normalizeBarkUrl(raw)
+  if (!isAllowedWebhookUrl(normalized)) return false
+  try {
+    const parsed = new URL(normalized)
+    // Require at least a device key segment, e.g. https://api.day.app/<device_key>
+    const segments = parsed.pathname.split('/').filter(Boolean)
+    return segments.length >= 1
+  } catch {
+    return false
+  }
+}
+
 export const notificationChannelsSchema = z.object({
   enabled: z.boolean().default(false),
   telegram_enabled: z.boolean().default(false),
@@ -71,6 +88,8 @@ export const notificationChannelsSchema = z.object({
   discord_webhook_url: z.string().trim().max(2048).default(''),
   discord_bot_token: z.string().trim().max(256).default(''),
   discord_user_id: z.string().trim().max(64).default(''),
+  bark_enabled: z.boolean().default(false),
+  bark_url: z.string().trim().max(2048).default(''),
   webhook_enabled: z.boolean().default(false),
   webhook_url: z.string().trim().max(2048).default(''),
   webhook_secret: z.string().trim().max(256).default(''),
@@ -88,17 +107,19 @@ export const DEFAULT_NOTIFICATION_CHANNELS: NotificationChannelsConfig = {
   discord_webhook_url: '',
   discord_bot_token: '',
   discord_user_id: '',
+  bark_enabled: false,
+  bark_url: '',
   webhook_enabled: false,
   webhook_url: '',
   webhook_secret: '',
 }
 
 export const testNotificationRequestSchema = z.object({
-  channel: z.enum(['telegram', 'discord', 'webhook']),
+  channel: z.enum(['telegram', 'discord', 'bark', 'webhook']),
   config: notificationChannelsSchema,
 })
 
-export type NotificationChannelType = 'telegram' | 'discord' | 'webhook'
+export type NotificationChannelType = 'telegram' | 'discord' | 'bark' | 'webhook'
 
 export interface SeriesDigestItem {
   title: string
@@ -160,6 +181,13 @@ export function validateChannelConfig(
     if (!config.discord_webhook_url) return '请先填写 Discord Webhook URL'
     if (!isAllowedDiscordWebhookUrl(config.discord_webhook_url)) {
       return 'Discord Webhook URL 格式无效，应以 https://discord.com/api/webhooks/ 开头'
+    }
+    return null
+  }
+  if (channel === 'bark') {
+    if (!config.bark_url) return '请先填写 Bark 推送地址'
+    if (!isAllowedBarkUrl(config.bark_url)) {
+      return 'Bark 推送地址格式无效，例如 https://api.day.app/你的DeviceKey'
     }
     return null
   }
@@ -326,6 +354,51 @@ export async function sendDiscordDm(
     throw new Error(
       `Discord 私信发送失败 (HTTP ${msgRes.status})${body ? `: ${body.slice(0, 160)}` : ''}`,
     )
+  }
+}
+
+export async function sendBarkNotification(
+  barkUrl: string,
+  title: string,
+  body: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!isAllowedBarkUrl(barkUrl)) {
+    throw new Error('Bark 推送地址无效')
+  }
+  const endpoint = normalizeBarkUrl(barkUrl)
+  const response = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'User-Agent': 'xkaTV-SeriesNotifier/1.0',
+    },
+    redirect: 'manual',
+    body: JSON.stringify({
+      title,
+      body,
+      group: 'xkaTV',
+    }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  assertNoRedirect(response, 'Bark')
+  const rawBody = await response.text().catch(() => '')
+  if (!response.ok) {
+    throw new Error(
+      `Bark 推送失败 (HTTP ${response.status})${rawBody ? `: ${rawBody.slice(0, 160)}` : ''}`,
+    )
+  }
+  if (rawBody) {
+    try {
+      const parsed = JSON.parse(rawBody) as { code?: number; message?: string }
+      if (typeof parsed.code === 'number' && parsed.code !== 200) {
+        throw new Error(`Bark 推送失败: ${parsed.message || `错误码 ${parsed.code}`}`)
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Bark 推送失败:')) {
+        throw err
+      }
+    }
   }
 }
 

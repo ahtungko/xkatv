@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import Artplayer from 'artplayer'
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import type { LiveChannel } from '@/shared/types/live'
 import { buildProxyRequestUrl } from '@/shared/config/api.config'
+import { loadFullHlsConstructor } from '@/shared/lib/hls'
 import { getLiveProxyUrl, useSettingStore } from '@/shared/store/settingStore'
 import { Tv, RefreshCw, AlertCircle } from 'lucide-react'
 import { Button } from '@/shared/components/ui/button'
@@ -65,57 +66,10 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
         : channel.url
       : ''
 
-    const playM3u8 = (video: HTMLMediaElement, url: string, player: Artplayer) => {
-      const playerWithHls = player as ArtplayerWithHls
-      if (Hls.isSupported()) {
-        if (playerWithHls.hls) {
-          playerWithHls.hls.destroy()
-        }
+    let isActive = true
 
-        const LiveLoader = createLiveHlsLoader(Hls)
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          backBufferLength: 30,
-          liveSyncDurationCount: 6,
-          liveMaxLatencyDurationCount: 15,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          maxBufferHole: 0.5,
-          highBufferWatchdogPeriod: 2,
-          loader: LiveLoader as unknown as typeof Hls.DefaultConfig.loader,
-        })
-
-        hls.loadSource(url)
-        hls.attachMedia(video)
-        playerWithHls.hls = hls
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal) {
-            switch (data.type) {
-              case Hls.ErrorTypes.NETWORK_ERROR:
-                setHasError(true)
-                setErrorMessage('无法加载直播信号，请重试连接')
-                hls.destroy()
-                break
-              case Hls.ErrorTypes.MEDIA_ERROR:
-                console.warn('[LivePlayer] 遇到媒体错误，尝试恢复...', data)
-                hls.recoverMediaError()
-                break
-              default:
-                console.error('[LivePlayer] 严重播放错误:', data)
-                setHasError(true)
-                setErrorMessage('直播信号解析中断或源不可用')
-                hls.destroy()
-                break
-            }
-          }
-        })
-
-        player.on('destroy', () => {
-          hls.destroy()
-        })
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    const fallbackToNativeHls = (video: HTMLMediaElement, player: Artplayer) => {
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
         // Native HLS has no custom loader: nested resources must stay proxied.
         const nativeUrl = new URL(
           buildProxyRequestUrl(channel!.url, getLiveProxyUrl()),
@@ -126,6 +80,78 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
       } else {
         player.notice.show = '当前浏览器不支持播放此直播流'
       }
+    }
+
+    const playM3u8 = (video: HTMLMediaElement, url: string, player: Artplayer) => {
+      const playerWithHls = player as ArtplayerWithHls
+      void (async () => {
+        try {
+          const HlsClass = await loadFullHlsConstructor()
+          if (!isActive) return
+
+          if (HlsClass.isSupported()) {
+            if (playerWithHls.hls) {
+              playerWithHls.hls.destroy()
+            }
+
+            const LiveLoader = createLiveHlsLoader(HlsClass)
+            const hls = new HlsClass({
+              enableWorker: true,
+              lowLatencyMode: false,
+              backBufferLength: 30,
+              liveSyncDurationCount: 6,
+              liveMaxLatencyDurationCount: 15,
+              maxBufferLength: 30,
+              maxMaxBufferLength: 60,
+              maxBufferHole: 0.5,
+              highBufferWatchdogPeriod: 2,
+              loader: LiveLoader as unknown as typeof HlsClass.DefaultConfig.loader,
+            })
+
+            hls.loadSource(url)
+            hls.attachMedia(video)
+            playerWithHls.hls = hls
+
+            hls.on(HlsClass.Events.ERROR, (_event, data) => {
+              if (!isActive) return
+              if (data.fatal) {
+                switch (data.type) {
+                  case HlsClass.ErrorTypes.NETWORK_ERROR:
+                    setHasError(true)
+                    setErrorMessage('无法加载直播信号，请重试连接')
+                    hls.destroy()
+                    break
+                  case HlsClass.ErrorTypes.MEDIA_ERROR:
+                    console.warn('[LivePlayer] 遇到媒体错误，尝试恢复...', data)
+                    hls.recoverMediaError()
+                    break
+                  default:
+                    console.error('[LivePlayer] 严重播放错误:', data)
+                    setHasError(true)
+                    setErrorMessage('直播信号解析中断或源不可用')
+                    hls.destroy()
+                    break
+                }
+              }
+            })
+
+            player.on('destroy', () => {
+              hls.destroy()
+            })
+          } else {
+            fallbackToNativeHls(video, player)
+          }
+        } catch (loadError) {
+          if (!isActive) return
+          console.error('[LivePlayer] 加载 HLS 播放内核失败:', loadError)
+          if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            fallbackToNativeHls(video, player)
+          } else {
+            setHasError(true)
+            setErrorMessage('播放内核加载失败，请重试连接')
+          }
+        }
+      })()
     }
 
     const art = new Artplayer({
@@ -171,6 +197,7 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
     artRef.current = art
 
     return () => {
+      isActive = false
       if (artRef.current) {
         if (artRef.current.hls) {
           artRef.current.hls.destroy()
