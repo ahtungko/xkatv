@@ -17,22 +17,53 @@ type ArtplayerWithHls = Artplayer & {
   hls?: Hls
 }
 
+function isAlreadyProxiedUrl(url: string, proxyConfig: string): boolean {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost'
+    const parsed = new URL(url, base)
+    if (parsed.pathname === '/proxy' && parsed.searchParams.has('url')) {
+      return true
+    }
+    const endpoints = proxyConfig
+      .split(/[\n,]/)
+      .map(s => s.trim())
+      .filter(Boolean)
+    for (const ep of endpoints) {
+      const cleanEp = ep.replace('{url}', '')
+      try {
+        const epUrl = new URL(cleanEp, parsed.origin)
+        if (parsed.origin === epUrl.origin && parsed.searchParams.has('url')) {
+          return true
+        }
+      } catch {
+        // Ignore malformed proxy entry
+      }
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function createLiveHlsLoader(HlsClass: any): any {
+function createLiveHlsLoader(HlsClass: any, forceProxy: boolean): any {
   return class LiveHlsLoader extends HlsClass.DefaultConfig.loader {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     load(context: any, config: any, callbacks: any) {
       const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:'
       const originalUrl = context.url
 
-      // If page is HTTPS and target is HTTP, route through live proxy pool
-      if (
-        isHttps &&
-        originalUrl &&
-        typeof originalUrl === 'string' &&
-        originalUrl.startsWith('http://')
-      ) {
-        context.url = buildProxyRequestUrl(originalUrl, getLiveProxyUrl())
+      if (originalUrl && typeof originalUrl === 'string') {
+        const proxyConfig = getLiveProxyUrl()
+        const shouldProxyHttp = isHttps && originalUrl.startsWith('http://')
+        const shouldProxyForced =
+          forceProxy &&
+          (originalUrl.startsWith('http://') || originalUrl.startsWith('https://')) &&
+          !isAlreadyProxiedUrl(originalUrl, proxyConfig)
+
+        if (shouldProxyHttp || shouldProxyForced) {
+          context.url = buildProxyRequestUrl(originalUrl, proxyConfig)
+        }
       }
 
       super.load(context, config, callbacks)
@@ -90,53 +121,74 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
           if (!isActive) return
 
           if (HlsClass.isSupported()) {
-            if (playerWithHls.hls) {
-              playerWithHls.hls.destroy()
+            const attachHls = (sourceUrl: string, forceProxy: boolean) => {
+              if (!isActive) return
+              if (playerWithHls.hls) {
+                playerWithHls.hls.destroy()
+              }
+
+              const LiveLoader = createLiveHlsLoader(HlsClass, forceProxy)
+              const hls = new HlsClass({
+                enableWorker: true,
+                lowLatencyMode: false,
+                backBufferLength: 30,
+                liveSyncDurationCount: 6,
+                liveMaxLatencyDurationCount: 15,
+                maxBufferLength: 30,
+                maxMaxBufferLength: 60,
+                maxBufferHole: 0.5,
+                highBufferWatchdogPeriod: 2,
+                loader: LiveLoader as unknown as typeof HlsClass.DefaultConfig.loader,
+              })
+
+              hls.loadSource(sourceUrl)
+              hls.attachMedia(video)
+              playerWithHls.hls = hls
+
+              hls.on(HlsClass.Events.ERROR, (_event, data) => {
+                if (!isActive) return
+                if (data.fatal) {
+                  switch (data.type) {
+                    case HlsClass.ErrorTypes.NETWORK_ERROR: {
+                      const proxyConfig = getLiveProxyUrl()
+                      const canFallbackToProxy =
+                        !forceProxy &&
+                        Boolean(channel?.url?.startsWith('https://')) &&
+                        Boolean(proxyConfig) &&
+                        !isAlreadyProxiedUrl(sourceUrl, proxyConfig)
+
+                      if (canFallbackToProxy && channel) {
+                        console.warn(
+                          '[LivePlayer] HTTPS 直连失败（可能受 CORS 限制），自动切换直播代理重试...',
+                        )
+                        attachHls(buildProxyRequestUrl(channel.url, proxyConfig), true)
+                        return
+                      }
+
+                      setHasError(true)
+                      setErrorMessage('无法加载直播信号，请重试连接')
+                      hls.destroy()
+                      break
+                    }
+                    case HlsClass.ErrorTypes.MEDIA_ERROR:
+                      console.warn('[LivePlayer] 遇到媒体错误，尝试恢复...', data)
+                      hls.recoverMediaError()
+                      break
+                    default:
+                      console.error('[LivePlayer] 严重播放错误:', data)
+                      setHasError(true)
+                      setErrorMessage('直播信号解析中断或源不可用')
+                      hls.destroy()
+                      break
+                  }
+                }
+              })
             }
 
-            const LiveLoader = createLiveHlsLoader(HlsClass)
-            const hls = new HlsClass({
-              enableWorker: true,
-              lowLatencyMode: false,
-              backBufferLength: 30,
-              liveSyncDurationCount: 6,
-              liveMaxLatencyDurationCount: 15,
-              maxBufferLength: 30,
-              maxMaxBufferLength: 60,
-              maxBufferHole: 0.5,
-              highBufferWatchdogPeriod: 2,
-              loader: LiveLoader as unknown as typeof HlsClass.DefaultConfig.loader,
-            })
-
-            hls.loadSource(url)
-            hls.attachMedia(video)
-            playerWithHls.hls = hls
-
-            hls.on(HlsClass.Events.ERROR, (_event, data) => {
-              if (!isActive) return
-              if (data.fatal) {
-                switch (data.type) {
-                  case HlsClass.ErrorTypes.NETWORK_ERROR:
-                    setHasError(true)
-                    setErrorMessage('无法加载直播信号，请重试连接')
-                    hls.destroy()
-                    break
-                  case HlsClass.ErrorTypes.MEDIA_ERROR:
-                    console.warn('[LivePlayer] 遇到媒体错误，尝试恢复...', data)
-                    hls.recoverMediaError()
-                    break
-                  default:
-                    console.error('[LivePlayer] 严重播放错误:', data)
-                    setHasError(true)
-                    setErrorMessage('直播信号解析中断或源不可用')
-                    hls.destroy()
-                    break
-                }
-              }
-            })
+            attachHls(url, false)
 
             player.on('destroy', () => {
-              hls.destroy()
+              playerWithHls.hls?.destroy()
             })
           } else {
             fallbackToNativeHls(video, player)
