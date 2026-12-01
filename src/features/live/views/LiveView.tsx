@@ -7,10 +7,8 @@ import {
   ExternalLink,
   RefreshCw,
   RotateCw,
-  ShieldCheck,
   Star,
   Tv,
-  Wifi,
 } from 'lucide-react'
 import { Button } from '@/shared/components/ui/button'
 import { Badge } from '@/shared/components/ui/badge'
@@ -44,7 +42,6 @@ export default function LiveView() {
   const isAdmin = useAuthStore(state => state.account?.role === 'admin')
   const isLiveStreamEnabled = useSettingStore(state => state.system.isLiveStreamEnabled)
   const [isTogglingGlobal, setIsTogglingGlobal] = useState(false)
-  const [playbackMode, setPlaybackMode] = useState<'direct' | 'proxy'>('direct')
   const [reloadNonce, setReloadNonce] = useState(0)
   const [navChannels, setNavChannels] = useState<LiveChannel[]>(cachedChannels)
   const attemptedSignatureRef = useRef<string | null>(null)
@@ -194,24 +191,19 @@ export default function LiveView() {
               <span className="relative inline-flex size-2.5 rounded-full bg-red-500" />
             </span>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold leading-none tracking-tight">电视直播</h1>
-              <span className="bg-muted/70 text-muted-foreground rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums">
-                {cachedChannels.length} 频道
-              </span>
-              {!isLiveStreamEnabled && isAdmin && (
-                <Badge
-                  variant="secondary"
-                  className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-400"
-                >
-                  仅管理员可见
-                </Badge>
-              )}
-            </div>
-            <p className="text-muted-foreground mt-1 text-xs">
-              实时信号直连与代理自适应加速
-            </p>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold leading-none tracking-tight">电视直播</h1>
+            <span className="bg-muted/70 text-muted-foreground rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums">
+              {cachedChannels.length} 频道
+            </span>
+            {!isLiveStreamEnabled && isAdmin && (
+              <Badge
+                variant="secondary"
+                className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-400"
+              >
+                仅管理员可见
+              </Badge>
+            )}
           </div>
         </div>
 
@@ -294,7 +286,6 @@ export default function LiveView() {
               <LivePlayer
                 channel={activeChannel}
                 reloadNonce={reloadNonce}
-                onPlaybackModeChange={setPlaybackMode}
                 className="absolute inset-0 size-full"
               />
             </div>
@@ -335,18 +326,6 @@ export default function LiveView() {
 
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
                       <span>{activeMeta.normalizedGroup}</span>
-                      <span className="text-zinc-600">•</span>
-                      {playbackMode === 'proxy' ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
-                          <ShieldCheck className="size-3" />
-                          直播代理加速中
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-zinc-400">
-                          <Wifi className="size-3" />
-                          直连播放
-                        </span>
-                      )}
                     </div>
                   </div>
                 </div>

@@ -299,7 +299,7 @@ export function LivePlayer({
           </div>
           <p className="text-sm font-semibold text-white">{errorMessage || '播放失败'}</p>
           <p className="mt-1 max-w-xs text-xs text-zinc-400">
-            该频道信号可能已失效、存在地区限制，或代理节点暂时不可达
+            该频道信号可能已失效、暂时不可用或存在地区限制
           </p>
           <Button
             size="sm"
