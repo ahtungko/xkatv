@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSettingStore } from '@/shared/store/settingStore'
+import { getLiveProxyUrl, useSettingStore } from '@/shared/store/settingStore'
 import { useAuthStore } from '@/shared/store/authStore'
 import {
   parseSettingValue,
+  parseLiveProxyUrlValue,
   fetchRemoteLiveStreamSetting,
+  fetchRemoteLiveProxyUrl,
   setGlobalLiveStreamEnabled,
+  setGlobalLiveProxyUrl,
   initLiveSettingSync,
   resetLiveSettingSyncForTest,
 } from './liveSettingService'
@@ -12,6 +15,7 @@ import * as syncClientModule from '@/shared/sync/client'
 
 describe('liveSettingService', () => {
   const originalSystemSettings = useSettingStore.getState().system
+  const originalNetworkSettings = useSettingStore.getState().network
 
   beforeEach(() => {
     useSettingStore.setState({
@@ -19,6 +23,11 @@ describe('liveSettingService', () => {
         ...originalSystemSettings,
         isLiveStreamEnabled: true,
       },
+      network: {
+        ...originalNetworkSettings,
+        liveProxyUrl: '',
+      },
+      globalLiveProxyUrl: '',
     })
     useAuthStore.setState({
       account: null,
@@ -30,7 +39,11 @@ describe('liveSettingService', () => {
 
   afterEach(() => {
     resetLiveSettingSyncForTest()
-    useSettingStore.setState({ system: originalSystemSettings })
+    useSettingStore.setState({
+      system: originalSystemSettings,
+      network: originalNetworkSettings,
+      globalLiveProxyUrl: '',
+    })
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -223,7 +236,119 @@ describe('liveSettingService', () => {
 
       expect(useSettingStore.getState().system.isLiveStreamEnabled).toBe(false)
 
+      if (messageHandler) {
+        ;(messageHandler as (event: MessageEvent) => void)({
+          data: { type: 'LIVE_PROXY_URL_CHANGED', url: 'https://live.example.com/?url=' },
+        } as MessageEvent)
+      }
+
+      expect(useSettingStore.getState().globalLiveProxyUrl).toBe('https://live.example.com/?url=')
+
       cleanup()
+    })
+  })
+
+  describe('live proxy pool global sync', () => {
+    it('parseLiveProxyUrlValue handles string, object, and null values', () => {
+      expect(parseLiveProxyUrlValue('  https://live.example.com/?url=  ')).toBe(
+        'https://live.example.com/?url=',
+      )
+      expect(parseLiveProxyUrlValue('')).toBe('')
+      expect(parseLiveProxyUrlValue({ url: 'https://a.test/?url=' })).toBe('https://a.test/?url=')
+      expect(parseLiveProxyUrlValue(null)).toBeNull()
+      expect(parseLiveProxyUrlValue(123)).toBeNull()
+    })
+
+    it('fetchRemoteLiveProxyUrl updates globalLiveProxyUrl from site_settings', async () => {
+      const mockRpc = vi.fn().mockResolvedValue({
+        data: 'https://live.ixgen.dpdns.org/?url=',
+        error: null,
+      })
+      vi.spyOn(syncClientModule, 'syncClient', 'get').mockReturnValue({
+        rpc: mockRpc,
+      } as unknown as typeof syncClientModule.syncClient)
+
+      const result = await fetchRemoteLiveProxyUrl()
+      expect(result).toBe('https://live.ixgen.dpdns.org/?url=')
+      expect(useSettingStore.getState().globalLiveProxyUrl).toBe('https://live.ixgen.dpdns.org/?url=')
+      expect(mockRpc).toHaveBeenCalledWith('get_site_setting', { p_key: 'live_proxy_url' })
+    })
+
+    it('setGlobalLiveProxyUrl rejects non-admin users', async () => {
+      await expect(setGlobalLiveProxyUrl('https://live.example.com/?url=')).rejects.toThrow(
+        '仅管理员可以修改全站电视直播代理池',
+      )
+    })
+
+    it('setGlobalLiveProxyUrl persists via RPC and clears local override for admin', async () => {
+      useSettingStore.setState({
+        network: {
+          ...originalNetworkSettings,
+          liveProxyUrl: 'https://live.ixgen.dpdns.org/?url=',
+        },
+      })
+      useAuthStore.setState({
+        account: {
+          id: 'admin-1',
+          username: 'admin',
+          role: 'admin',
+          enabled: true,
+          allow_nsfw: true,
+          created_at: '2026-01-01T00:00:00Z',
+          devices: [],
+        },
+        session: {
+          access_token: 'admin-token',
+        } as never,
+        initialized: true,
+        error: null,
+      })
+
+      const mockSetHeader = vi.fn().mockResolvedValue({ error: null })
+      const mockRpc = vi.fn().mockReturnValue({ setHeader: mockSetHeader })
+      vi.spyOn(syncClientModule, 'syncClient', 'get').mockReturnValue({
+        rpc: mockRpc,
+      } as unknown as typeof syncClientModule.syncClient)
+
+      await setGlobalLiveProxyUrl('  https://live.ixgen.dpdns.org/?url=  ')
+
+      expect(mockRpc).toHaveBeenCalledWith('set_site_setting', {
+        p_key: 'live_proxy_url',
+        p_value: 'https://live.ixgen.dpdns.org/?url=',
+      })
+      expect(mockSetHeader).toHaveBeenCalledWith('Authorization', 'Bearer admin-token')
+      expect(useSettingStore.getState().globalLiveProxyUrl).toBe('https://live.ixgen.dpdns.org/?url=')
+      expect(useSettingStore.getState().network.liveProxyUrl).toBe('')
+    })
+
+    it('getLiveProxyUrl prioritizes custom local override, then global admin setting over stale env default', () => {
+      vi.stubGlobal('__XKA_RUNTIME_CONFIG__', {
+        XKA_LIVE_PROXY_URL: 'https://old-env-worker.workers.dev/?url=',
+      })
+
+      // 1. Returning user whose local value still matches old env default gets admin's global override
+      useSettingStore.setState({
+        network: {
+          ...originalNetworkSettings,
+          liveProxyUrl: 'https://old-env-worker.workers.dev/?url=',
+        },
+        globalLiveProxyUrl: 'https://live.ixgen.dpdns.org/?url=',
+      })
+      expect(getLiveProxyUrl()).toBe('https://live.ixgen.dpdns.org/?url=')
+
+      // 2. Incognito visitor with empty local value gets admin's global override
+      useSettingStore.setState({
+        network: { ...originalNetworkSettings, liveProxyUrl: '' },
+        globalLiveProxyUrl: 'https://live.ixgen.dpdns.org/?url=',
+      })
+      expect(getLiveProxyUrl()).toBe('https://live.ixgen.dpdns.org/?url=')
+
+      // 3. Explicit custom local override still wins
+      useSettingStore.setState({
+        network: { ...originalNetworkSettings, liveProxyUrl: 'https://custom-local.test/?url=' },
+        globalLiveProxyUrl: 'https://live.ixgen.dpdns.org/?url=',
+      })
+      expect(getLiveProxyUrl()).toBe('https://custom-local.test/?url=')
     })
   })
 })

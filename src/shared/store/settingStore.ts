@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { devtools, persist } from 'zustand/middleware'
+import { createJSONStorage, devtools, persist, type StateStorage } from 'zustand/middleware'
 import { immer } from 'zustand/middleware/immer'
 import { DEFAULT_SETTINGS } from '@/shared/config/settings.config'
 import { getPublicEnv } from '@/shared/config/runtimeEnv'
@@ -55,11 +55,13 @@ interface SettingState {
   search: SearchSettings
   playback: PlaybackSettings
   system: SystemSettings
+  globalLiveProxyUrl: string
 }
 
 interface SettingActions {
   // Network
   setNetworkSettings: (settings: Partial<NetworkSettings>) => void
+  setGlobalLiveProxyUrl: (url: string) => void
 
   // Search
   setSearchSettings: (settings: Partial<SearchSettings>) => void
@@ -76,6 +78,47 @@ interface SettingActions {
 
 type SettingStore = SettingState & SettingActions
 
+function getBrowserLocalStorage(): Storage | null {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage?.getItem !== 'function') {
+      return null
+    }
+    return localStorage
+  } catch {
+    return null
+  }
+}
+
+const safeSettingStorage: StateStorage = {
+  getItem: name => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return null
+    try {
+      return storage.getItem(name)
+    } catch {
+      return null
+    }
+  },
+  setItem: (name, value) => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return
+    try {
+      storage.setItem(name, value)
+    } catch {
+      /* Storage unavailable or quota exceeded */
+    }
+  },
+  removeItem: name => {
+    const storage = getBrowserLocalStorage()
+    if (!storage) return
+    try {
+      storage.removeItem(name)
+    } catch {
+      /* Storage unavailable */
+    }
+  },
+}
+
 export const useSettingStore = create<SettingStore>()(
   devtools(
     persist(
@@ -84,10 +127,17 @@ export const useSettingStore = create<SettingStore>()(
         search: DEFAULT_SETTINGS.search,
         playback: DEFAULT_SETTINGS.playback,
         system: DEFAULT_SETTINGS.system,
+        globalLiveProxyUrl: '',
 
         setNetworkSettings: settings => {
           set(state => {
             state.network = { ...state.network, ...settings }
+          })
+        },
+
+        setGlobalLiveProxyUrl: url => {
+          set(state => {
+            state.globalLiveProxyUrl = url.trim()
           })
         },
 
@@ -129,7 +179,8 @@ export const useSettingStore = create<SettingStore>()(
       })),
       {
         name: 'xkatv-setting-store',
-        version: 17,
+        storage: createJSONStorage(() => safeSettingStorage),
+        version: 18,
         migrate: (persistedState: unknown, version: number) => {
           const state = persistedState as Record<string, unknown>
           if (version < 2 && state.playback) {
@@ -235,6 +286,9 @@ export const useSettingStore = create<SettingStore>()(
             system.isTvCastEnabled ??= DEFAULT_SETTINGS.system.isTvCastEnabled
             state.system = system
           }
+          if (version < 18) {
+            state.globalLiveProxyUrl ??= ''
+          }
           return state
         },
       },
@@ -246,10 +300,15 @@ export const useSettingStore = create<SettingStore>()(
 )
 
 export function getLiveProxyUrl(): string {
-  const { network } = useSettingStore.getState()
-  return (
-    network.liveProxyUrl?.trim() ||
-    getPublicEnv('XKA_LIVE_PROXY_URL')?.trim() ||
-    network.proxyUrl
-  )
+  const { network, globalLiveProxyUrl } = useSettingStore.getState()
+  const envUrl = getPublicEnv('XKA_LIVE_PROXY_URL')?.trim() || ''
+  const localUrl = network.liveProxyUrl?.trim() || ''
+  const remoteUrl = globalLiveProxyUrl?.trim() || ''
+
+  // If the persisted local value is just the default env var while admin has set a global site override,
+  // prefer the admin's global override so returning users also pick up the change.
+  if (localUrl && (!remoteUrl || localUrl !== envUrl)) {
+    return localUrl
+  }
+  return remoteUrl || envUrl || network.proxyUrl
 }

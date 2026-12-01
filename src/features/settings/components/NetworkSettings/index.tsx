@@ -1,12 +1,36 @@
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 import { Switch } from '@/shared/components/ui/switch'
-import { CloudLightning, Layers, Link, RefreshCw, Timer, Tv } from 'lucide-react'
+import { CloudLightning, Globe, Layers, Link, Loader2, RefreshCw, Timer, Tv } from 'lucide-react'
+import { useAuthStore } from '@/shared/store/authStore'
 import { useSettingStore } from '@/shared/store/settingStore'
 import { getPublicEnv } from '@/shared/config/runtimeEnv'
+import { setGlobalLiveProxyUrl } from '@/features/live/services/liveSettingService'
 import { SettingsItem, SettingsSection } from '../common'
 
 export default function NetworkSettings() {
-  const { network, setNetworkSettings } = useSettingStore()
+  const { network, globalLiveProxyUrl, setNetworkSettings } = useSettingStore()
+  const isAdmin = useAuthStore(state => state.account?.role === 'admin' && state.account?.enabled)
+  const [syncingLiveProxy, setSyncingLiveProxy] = useState(false)
+
+  const envLiveProxy = getPublicEnv('XKA_LIVE_PROXY_URL')?.trim() || ''
+  const localLiveProxy = (network.liveProxyUrl || '').trim()
+  const effectivePlaceholder =
+    globalLiveProxyUrl || envLiveProxy || 'https://worker1.workers.dev, https://worker2.workers.dev'
+
+  const handleSyncLiveProxyGlobal = async (nextUrl: string) => {
+    setSyncingLiveProxy(true)
+    try {
+      await setGlobalLiveProxyUrl(nextUrl)
+      toast.success(nextUrl.trim() ? '已将直播代理池同步至全站' : '已清空全站直播代理池配置')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '同步全站直播代理池失败')
+    } finally {
+      setSyncingLiveProxy(false)
+    }
+  }
 
   return (
     <SettingsSection
@@ -45,18 +69,70 @@ export default function NetworkSettings() {
       />
       <SettingsItem
         title="电视直播专属代理池 (IPTV)"
-        description="专供电视直播流与 TS 视频切片分流。支持配置多个 Worker 域名（逗号或换行分隔），自动多节点轮询；留空则回退至影视源代理。"
+        description="专供电视直播流与 TS 视频切片分流。支持配置多个代理地址（逗号或换行分隔），自动多节点轮询；留空则使用全站默认或回退至影视源代理。"
         control={
-          <div className="relative w-full sm:w-[340px]">
-            <Tv className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-            <Input
-              type="text"
-              id="liveProxyUrl"
-              className="pl-9"
-              value={network.liveProxyUrl || ''}
-              placeholder={getPublicEnv('XKA_LIVE_PROXY_URL') || 'https://worker1.workers.dev, https://worker2.workers.dev'}
-              onChange={e => setNetworkSettings({ liveProxyUrl: e.target.value })}
-            />
+          <div className="w-full space-y-2 sm:w-[340px]">
+            <div className="relative">
+              <Tv className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
+              <Input
+                type="text"
+                id="liveProxyUrl"
+                className="pl-9"
+                value={network.liveProxyUrl || ''}
+                placeholder={effectivePlaceholder}
+                onChange={e => setNetworkSettings({ liveProxyUrl: e.target.value })}
+              />
+            </div>
+
+            {!isAdmin && globalLiveProxyUrl && !localLiveProxy && (
+              <p className="text-muted-foreground truncate text-xs" title={globalLiveProxyUrl}>
+                当前使用全站代理：{globalLiveProxyUrl}
+              </p>
+            )}
+
+            {isAdmin && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span
+                  className="text-muted-foreground min-w-0 flex-1 truncate"
+                  title={globalLiveProxyUrl || '未配置（沿用环境变量）'}
+                >
+                  全站生效：{globalLiveProxyUrl || '未配置（沿用环境变量）'}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {globalLiveProxyUrl && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      disabled={syncingLiveProxy}
+                      onClick={() => void handleSyncLiveProxyGlobal('')}
+                    >
+                      清空全站
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    disabled={
+                      syncingLiveProxy ||
+                      !localLiveProxy ||
+                      localLiveProxy === globalLiveProxyUrl
+                    }
+                    onClick={() => void handleSyncLiveProxyGlobal(localLiveProxy)}
+                  >
+                    {syncingLiveProxy ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Globe className="size-3.5" />
+                    )}
+                    同步至全站
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         }
       />
