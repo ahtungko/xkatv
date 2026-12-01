@@ -11,6 +11,8 @@ import { Button } from '@/shared/components/ui/button'
 interface LivePlayerProps {
   channel: LiveChannel | null
   className?: string
+  reloadNonce?: number
+  onPlaybackModeChange?: (mode: 'direct' | 'proxy') => void
 }
 
 type ArtplayerWithHls = Artplayer & {
@@ -71,11 +73,21 @@ function createLiveHlsLoader(HlsClass: any, forceProxy: boolean): any {
   }
 }
 
-export function LivePlayer({ channel, className }: LivePlayerProps) {
+export function LivePlayer({
+  channel,
+  className,
+  reloadNonce = 0,
+  onPlaybackModeChange,
+}: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<ArtplayerWithHls | null>(null)
+  const onPlaybackModeChangeRef = useRef(onPlaybackModeChange)
   const [hasError, setHasError] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+
+  useEffect(() => {
+    onPlaybackModeChangeRef.current = onPlaybackModeChange
+  }, [onPlaybackModeChange])
 
   const [retryAttempt, setRetryAttempt] = useState(0)
   const handleRetry = useCallback(() => {
@@ -90,9 +102,14 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
 
     const { playback } = useSettingStore.getState()
     const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:'
+    const initialUsesProxy = Boolean(channel && isHttps && channel.url.startsWith('http://'))
+
+    if (channel) {
+      onPlaybackModeChangeRef.current?.(initialUsesProxy ? 'proxy' : 'direct')
+    }
 
     const initialUrl = channel
-      ? isHttps && channel.url.startsWith('http://')
+      ? initialUsesProxy
         ? buildProxyRequestUrl(channel.url, getLiveProxyUrl())
         : channel.url
       : ''
@@ -161,6 +178,7 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
                         console.warn(
                           '[LivePlayer] HTTPS 直连失败（可能受 CORS 限制），自动切换直播代理重试...',
                         )
+                        onPlaybackModeChangeRef.current?.('proxy')
                         attachHls(buildProxyRequestUrl(channel.url, proxyConfig), true)
                         return
                       }
@@ -258,29 +276,36 @@ export function LivePlayer({ channel, className }: LivePlayerProps) {
         artRef.current = null
       }
     }
-  }, [channel, retryAttempt])
+  }, [channel, retryAttempt, reloadNonce])
 
   return (
-    <div className={`relative overflow-hidden rounded-xl bg-black ${className || ''}`}>
-      <div ref={containerRef} className="size-full min-h-[300px]" />
+    <div className={`relative overflow-hidden bg-black ${className || ''}`}>
+      <div ref={containerRef} className="size-full min-h-[220px]" />
 
       {!channel && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 text-zinc-400">
-          <Tv className="mb-3 size-12 opacity-60" />
-          <p className="text-sm font-medium">请从频道列表选择直播频道</p>
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-950/90 p-6 text-center text-zinc-400">
+          <div className="mb-3 flex size-14 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.04]">
+            <Tv className="size-7 opacity-75" />
+          </div>
+          <p className="text-sm font-medium text-zinc-200">请从频道列表选择直播频道</p>
+          <p className="mt-1 text-xs text-zinc-500">支持台标预览、分类筛选与收藏常看频道</p>
         </div>
       )}
 
       {hasError && channel && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 p-4 text-center">
-          <AlertCircle className="mb-2 size-10 text-red-500" />
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 p-6 text-center backdrop-blur-sm">
+          <div className="mb-3 flex size-12 items-center justify-center rounded-2xl border border-red-500/30 bg-red-500/10 text-red-400">
+            <AlertCircle className="size-6" />
+          </div>
           <p className="text-sm font-semibold text-white">{errorMessage || '播放失败'}</p>
-          <p className="mt-1 text-xs text-zinc-400">请检查网络代理配置或尝试其他频道</p>
+          <p className="mt-1 max-w-xs text-xs text-zinc-400">
+            该频道信号可能已失效、存在地区限制，或代理节点暂时不可达
+          </p>
           <Button
             size="sm"
             variant="outline"
             onClick={handleRetry}
-            className="mt-4 gap-1.5 border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white"
+            className="mt-4 gap-1.5 rounded-full border-zinc-700 bg-zinc-800/90 px-4 text-zinc-100 hover:bg-zinc-700 hover:text-white"
           >
             <RefreshCw className="size-3.5" />
             重试连接

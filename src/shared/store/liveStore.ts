@@ -9,6 +9,7 @@ import { getLiveProxyUrl } from '@/shared/store/settingStore'
 interface LiveState {
   subscriptions: LiveSubscription[]
   cachedChannels: LiveChannel[]
+  favoriteChannelUrls: string[]
   activeChannel: LiveChannel | null
   selectedCategory: string
   searchKeyword: string
@@ -23,6 +24,7 @@ interface LiveState {
   refreshSubscription: (id: string) => Promise<void>
   refreshAllSubscriptions: () => Promise<void>
   initializeEnvSubscriptions: () => Promise<void>
+  toggleFavoriteChannel: (channelUrl: string) => void
   setActiveChannel: (channel: LiveChannel | null) => void
   setSelectedCategory: (category: string) => void
   setSearchKeyword: (keyword: string) => void
@@ -140,6 +142,7 @@ export const useLiveStore = create<LiveState>()(
     (set, get) => ({
       subscriptions: parseInitialLiveSubscriptions(),
       cachedChannels: [],
+      favoriteChannelUrls: [],
       activeChannel: null,
       selectedCategory: 'all',
       searchKeyword: '',
@@ -393,6 +396,18 @@ export const useLiveStore = create<LiveState>()(
         }
       },
 
+      toggleFavoriteChannel: channelUrl => {
+        if (!channelUrl) return
+        set(state => {
+          const exists = state.favoriteChannelUrls.includes(channelUrl)
+          return {
+            favoriteChannelUrls: exists
+              ? state.favoriteChannelUrls.filter(url => url !== channelUrl)
+              : [channelUrl, ...state.favoriteChannelUrls],
+          }
+        })
+      },
+
       setActiveChannel: channel => {
         // In-memory state only - ZERO watch history or viewing tracking!
         set({ activeChannel: channel })
@@ -413,16 +428,21 @@ export const useLiveStore = create<LiveState>()(
         subscriptions: state.subscriptions.map(sub =>
           sub.isEnabled ? sub : { ...sub, channels: [] },
         ),
+        favoriteChannelUrls: state.favoriteChannelUrls,
       }),
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<LiveState> | undefined
         const subscriptions = Array.isArray(persisted?.subscriptions)
           ? persisted.subscriptions
           : currentState.subscriptions
+        const favoriteChannelUrls = Array.isArray(persisted?.favoriteChannelUrls)
+          ? persisted.favoriteChannelUrls.filter((u): u is string => typeof u === 'string')
+          : currentState.favoriteChannelUrls
         return {
           ...currentState,
           ...persisted,
           subscriptions,
+          favoriteChannelUrls,
           cachedChannels: getActiveChannelsFromSubs(subscriptions),
         }
       },
