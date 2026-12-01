@@ -1,9 +1,12 @@
 import { syncClient } from '@/shared/sync/client'
 import { useAuthStore } from '@/shared/store/authStore'
 import { useSettingStore } from '@/shared/store/settingStore'
+import { useLiveStore, type GlobalLiveSubscriptionItem } from '@/shared/store/liveStore'
+import type { LiveSubscription } from '@/shared/types/live'
 
 const BROADCAST_CHANNEL_NAME = 'xkatv-live-settings'
 const LIVE_PROXY_URL_SETTING_KEY = 'live_proxy_url'
+const LIVE_SUBSCRIPTIONS_SETTING_KEY = 'live_subscriptions'
 
 type LiveSettingMessage =
   | {
@@ -13,6 +16,10 @@ type LiveSettingMessage =
   | {
       type: 'LIVE_PROXY_URL_CHANGED'
       url: string
+    }
+  | {
+      type: 'LIVE_SUBSCRIPTIONS_CHANGED'
+      subscriptions: GlobalLiveSubscriptionItem[]
     }
 
 let broadcastChannel: BroadcastChannel | null = null
@@ -52,6 +59,35 @@ export function parseLiveProxyUrlValue(raw: unknown): string | null {
     return (raw as { url: string }).url.trim()
   }
   return null
+}
+
+export function parseGlobalLiveSubscriptionsValue(
+  raw: unknown,
+): GlobalLiveSubscriptionItem[] | null {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { subscriptions?: unknown }).subscriptions)
+      ? (raw as { subscriptions: unknown[] }).subscriptions
+      : null
+
+  if (!list) return null
+
+  const normalized: GlobalLiveSubscriptionItem[] = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const url = typeof record.url === 'string' ? record.url.trim() : ''
+    if (!url) continue
+    const id =
+      typeof record.id === 'string' && record.id.trim()
+        ? record.id.trim()
+        : `global_live_${normalized.length}`
+    const name =
+      typeof record.name === 'string' && record.name.trim() ? record.name.trim() : '直播源'
+    const isEnabled = typeof record.isEnabled === 'boolean' ? record.isEnabled : true
+    normalized.push({ id, name, url, isEnabled })
+  }
+  return normalized
 }
 
 /**
@@ -243,7 +279,108 @@ export async function setGlobalLiveProxyUrl(url: string): Promise<void> {
 }
 
 /**
- * Initialize listeners for live stream status & proxy pool synchronization across tabs and Supabase realtime.
+ * Fetch the global live M3U subscriptions list from Supabase site_settings table.
+ */
+export async function fetchRemoteLiveSubscriptions(
+  signal?: AbortSignal,
+): Promise<GlobalLiveSubscriptionItem[] | null> {
+  if (!syncClient) return null
+
+  try {
+    let rpcQuery = syncClient.rpc('get_site_setting', { p_key: LIVE_SUBSCRIPTIONS_SETTING_KEY })
+    if (signal) {
+      rpcQuery = rpcQuery.abortSignal(signal)
+    }
+    const { data, error } = await rpcQuery
+
+    if (error) {
+      let tableQuery = syncClient
+        .from('site_settings')
+        .select('value')
+        .eq('key', LIVE_SUBSCRIPTIONS_SETTING_KEY)
+      if (signal) {
+        tableQuery = tableQuery.abortSignal(signal)
+      }
+      const { data: tableData, error: tableError } = await tableQuery.maybeSingle()
+
+      if (tableError || !tableData) return null
+      const parsed = parseGlobalLiveSubscriptionsValue(tableData.value)
+      if (parsed !== null) {
+        useLiveStore.getState().applyGlobalSubscriptions(parsed)
+      }
+      return parsed
+    }
+
+    const parsed = parseGlobalLiveSubscriptionsValue(data)
+    if (parsed !== null) {
+      useLiveStore.getState().applyGlobalSubscriptions(parsed)
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Save the global live M3U subscriptions list (admin only; syncs metadata to all visitors via site_settings).
+ */
+export async function setGlobalLiveSubscriptions(subscriptions: LiveSubscription[]): Promise<void> {
+  const { account, session } = useAuthStore.getState()
+  if (account?.role !== 'admin' || !account.enabled) {
+    throw new Error('仅管理员可以同步全站电视直播源')
+  }
+  if (syncClient && !session?.access_token) {
+    throw new Error('登录已过期，请重新登录后再试')
+  }
+
+  const payload: GlobalLiveSubscriptionItem[] = subscriptions
+    .filter(sub => typeof sub.url === 'string' && sub.url.trim().length > 0)
+    .map(sub => ({
+      id: sub.id,
+      name: sub.name.trim() || '直播源',
+      url: sub.url.trim(),
+      isEnabled: Boolean(sub.isEnabled),
+    }))
+
+  if (syncClient && session?.access_token) {
+    const { error } = await syncClient
+      .rpc('set_site_setting', {
+        p_key: LIVE_SUBSCRIPTIONS_SETTING_KEY,
+        p_value: payload,
+      })
+      .setHeader('Authorization', `Bearer ${session.access_token}`)
+
+    if (error) {
+      const { error: upsertError } = await syncClient
+        .from('site_settings')
+        .upsert({
+          key: LIVE_SUBSCRIPTIONS_SETTING_KEY,
+          value: payload,
+          updated_at: new Date().toISOString(),
+        })
+        .setHeader('Authorization', `Bearer ${session.access_token}`)
+
+      if (upsertError) {
+        throw new Error(upsertError.message || error.message || '同步全站直播源至数据库失败')
+      }
+    }
+  }
+
+  useLiveStore.getState().applyGlobalSubscriptions(payload)
+
+  try {
+    const channel = getBroadcastChannel()
+    channel?.postMessage({
+      type: 'LIVE_SUBSCRIPTIONS_CHANGED',
+      subscriptions: payload,
+    } satisfies LiveSettingMessage)
+  } catch {
+    // Ignore BroadcastChannel errors in unsupported environments
+  }
+}
+
+/**
+ * Initialize listeners for live stream status, proxy pool & subscriptions synchronization.
  */
 export function initLiveSettingSync(): () => void {
   const channel = getBroadcastChannel()
@@ -255,6 +392,14 @@ export function initLiveSettingSync(): () => void {
       typeof event.data.url === 'string'
     ) {
       useSettingStore.getState().setGlobalLiveProxyUrl(event.data.url)
+    } else if (
+      event.data?.type === 'LIVE_SUBSCRIPTIONS_CHANGED' &&
+      Array.isArray(event.data.subscriptions)
+    ) {
+      const parsed = parseGlobalLiveSubscriptionsValue(event.data.subscriptions)
+      if (parsed !== null) {
+        useLiveStore.getState().applyGlobalSubscriptions(parsed)
+      }
     }
   }
 
@@ -263,6 +408,7 @@ export function initLiveSettingSync(): () => void {
   // Initial fetch from Supabase
   void fetchRemoteLiveStreamSetting()
   void fetchRemoteLiveProxyUrl()
+  void fetchRemoteLiveSubscriptions()
 
   // Realtime subscription if available
   const client = syncClient
@@ -303,6 +449,25 @@ export function initLiveSettingSync(): () => void {
           const parsed = parseLiveProxyUrlValue(raw)
           if (parsed !== null) {
             useSettingStore.getState().setGlobalLiveProxyUrl(parsed)
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'site_settings',
+          filter: `key=eq.${LIVE_SUBSCRIPTIONS_SETTING_KEY}`,
+        },
+        payload => {
+          if (payload.eventType === 'DELETE') {
+            return
+          }
+          const raw = (payload.new as { value?: unknown })?.value
+          const parsed = parseGlobalLiveSubscriptionsValue(raw)
+          if (parsed !== null) {
+            useLiveStore.getState().applyGlobalSubscriptions(parsed)
           }
         },
       )

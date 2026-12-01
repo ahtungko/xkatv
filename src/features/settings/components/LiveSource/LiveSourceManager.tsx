@@ -1,7 +1,7 @@
 import { useAuthStore } from '@/shared/store/authStore'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Tv, RefreshCw, Trash2, Plus, AlertCircle, Loader2 } from 'lucide-react'
+import { Tv, RefreshCw, Trash2, Plus, AlertCircle, Loader2, Globe } from 'lucide-react'
 import { Button } from '@/shared/components/ui/button'
 import { Badge } from '@/shared/components/ui/badge'
 import { Input } from '@/shared/components/ui/input'
@@ -19,7 +19,10 @@ import { SettingsSection } from '../common'
 import { ConfirmModal } from '@/shared/components/common/ConfirmModal'
 import { useLiveStore } from '@/shared/store/liveStore'
 import { useSettingStore } from '@/shared/store/settingStore'
-import { setGlobalLiveStreamEnabled } from '@/features/live/services/liveSettingService'
+import {
+  setGlobalLiveStreamEnabled,
+  setGlobalLiveSubscriptions,
+} from '@/features/live/services/liveSettingService'
 import type { LiveSubscription } from '@/shared/types/live'
 import { cn } from '@/shared/lib'
 import dayjs from 'dayjs'
@@ -197,12 +200,29 @@ function LiveSubscriptionCard({ subscription }: { subscription: LiveSubscription
 }
 
 export default function LiveSourceManager() {
-  const isAdmin = useAuthStore(state => state.account?.role === 'admin')
+  const isAdmin = useAuthStore(state => state.account?.role === 'admin' && state.account?.enabled)
   const { subscriptions, refreshAllSubscriptions, isLoading } = useLiveStore()
   const isLiveStreamEnabled = useSettingStore(state => state.system.isLiveStreamEnabled)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [isRefreshingAll, setIsRefreshingAll] = useState(false)
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false)
+  const [isSyncingGlobal, setIsSyncingGlobal] = useState(false)
+
+  const handleSyncGlobalSubscriptions = async () => {
+    setIsSyncingGlobal(true)
+    try {
+      await setGlobalLiveSubscriptions(subscriptions)
+      toast.success(
+        subscriptions.length > 0
+          ? `已将 ${subscriptions.length} 个直播源同步至全站`
+          : '已清空全站直播源配置',
+      )
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : '同步全站直播源失败')
+    } finally {
+      setIsSyncingGlobal(false)
+    }
+  }
 
   const handleToggleLiveStatus = async (checked: boolean) => {
     setIsUpdatingStatus(true)
@@ -264,7 +284,23 @@ export default function LiveSourceManager() {
         title="电视直播源 (IPTV M3U)"
         description="配置 M3U/M3U8 直播源订阅，频道将自动归纳至主站「电视直播」专区。"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 gap-1 px-3 text-xs"
+                onClick={handleSyncGlobalSubscriptions}
+                disabled={isSyncingGlobal}
+              >
+                {isSyncingGlobal ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Globe className="size-3.5" />
+                )}
+                同步至全站
+              </Button>
+            )}
             {subscriptions.length > 0 && (
               <Button
                 variant="ghost"

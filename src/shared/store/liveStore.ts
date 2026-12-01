@@ -6,6 +6,13 @@ import { parseM3uPlaylist } from '@/features/live/lib/m3uParser'
 import { buildProxyRequestUrl } from '@/shared/config/api.config'
 import { getLiveProxyUrl } from '@/shared/store/settingStore'
 
+export interface GlobalLiveSubscriptionItem {
+  id: string
+  name: string
+  url: string
+  isEnabled: boolean
+}
+
 interface LiveState {
   subscriptions: LiveSubscription[]
   cachedChannels: LiveChannel[]
@@ -18,6 +25,7 @@ interface LiveState {
 
   // Actions
   setSubscriptions: (subscriptions: LiveSubscription[]) => void
+  applyGlobalSubscriptions: (remoteSubs: GlobalLiveSubscriptionItem[]) => void
   addSubscription: (subscription: Omit<LiveSubscription, 'id'>) => Promise<void>
   updateSubscription: (id: string, updates: Partial<LiveSubscription>) => void
   deleteSubscription: (id: string) => void
@@ -153,6 +161,39 @@ export const useLiveStore = create<LiveState>()(
         set({
           subscriptions,
           cachedChannels: getActiveChannelsFromSubs(subscriptions),
+        })
+      },
+
+      applyGlobalSubscriptions: remoteSubs => {
+        set(state => {
+          const existingById = new Map(state.subscriptions.map(s => [s.id, s]))
+          const existingByUrl = new Map(state.subscriptions.map(s => [s.url, s]))
+
+          const nextSubs: LiveSubscription[] = remoteSubs.map(remote => {
+            const matched = existingById.get(remote.id) ?? existingByUrl.get(remote.url)
+            const keepChannels = Boolean(matched && matched.url === remote.url)
+            return {
+              id: remote.id,
+              name: remote.name,
+              url: remote.url,
+              isEnabled: remote.isEnabled,
+              channels: keepChannels ? matched?.channels ?? [] : [],
+              channelCount: keepChannels ? matched?.channelCount ?? 0 : 0,
+              updatedAt: keepChannels ? matched?.updatedAt : undefined,
+            }
+          })
+
+          const nextCached = getActiveChannelsFromSubs(nextSubs)
+          const activeStillExists =
+            state.activeChannel && nextCached.some(c => c.id === state.activeChannel?.id)
+
+          return {
+            subscriptions: nextSubs,
+            cachedChannels: nextCached,
+            activeChannel: activeStillExists
+              ? nextCached.find(c => c.id === state.activeChannel?.id) || null
+              : nextCached[0] || null,
+          }
         })
       },
 

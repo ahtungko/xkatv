@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Globe, Search, Star, Tv, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Globe, Search, Star, Tv, X } from 'lucide-react'
 import { Input } from '@/shared/components/ui/input'
 import { Button } from '@/shared/components/ui/button'
 import { cn } from '@/shared/lib'
@@ -39,7 +39,16 @@ export function ChannelSidebar({
   const [searchTerm, setSearchTerm] = useState('')
   const [hideGeoBlocked, setHideGeoBlocked] = useState(false)
   const [visibleCount, setVisibleCount] = useState(INITIAL_RENDER_COUNT)
+  const [canScrollLeft, setCanScrollLeft] = useState(false)
+  const [canScrollRight, setCanScrollRight] = useState(false)
+  const [isDraggingCategories, setIsDraggingCategories] = useState(false)
   const categoryBarRef = useRef<HTMLDivElement>(null)
+  const dragStateRef = useRef({
+    active: false,
+    startX: 0,
+    startScrollLeft: 0,
+    moved: false,
+  })
 
   const favoriteSet = useMemo(() => new Set(favoriteUrls), [favoriteUrls])
 
@@ -125,10 +134,83 @@ export function ChannelSidebar({
   )
   const hasMore = visibleItems.length < filteredItems.length
 
-  const handleCategoryWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  const updateCategoryScrollButtons = useCallback(() => {
     const el = categoryBarRef.current
-    if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
-    el.scrollLeft += e.deltaY
+    if (!el) return
+    setCanScrollLeft(el.scrollLeft > 4)
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+  }, [])
+
+  useEffect(() => {
+    updateCategoryScrollButtons()
+    const el = categoryBarRef.current
+    if (!el) return
+
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+      }
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('resize', updateCategoryScrollButtons)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      window.removeEventListener('resize', updateCategoryScrollButtons)
+    }
+  }, [groups, updateCategoryScrollButtons])
+
+  const scrollCategoriesBy = (delta: number) => {
+    const el = categoryBarRef.current
+    if (!el) return
+    el.scrollBy({ left: delta, behavior: 'smooth' })
+  }
+
+  const handleCategoryMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    const el = categoryBarRef.current
+    if (!el) return
+    dragStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    }
+  }
+
+  const handleCategoryMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current
+    const el = categoryBarRef.current
+    if (!drag.active || !el) return
+    const dx = e.clientX - drag.startX
+    if (!drag.moved && Math.abs(dx) > 4) {
+      drag.moved = true
+      setIsDraggingCategories(true)
+    }
+    if (drag.moved) {
+      e.preventDefault()
+      el.scrollLeft = drag.startScrollLeft - dx
+    }
+  }
+
+  const endCategoryDrag = () => {
+    if (!dragStateRef.current.active) return
+    dragStateRef.current.active = false
+    if (dragStateRef.current.moved) {
+      setIsDraggingCategories(false)
+      // Keep moved=true through the click event in the same tick, then reset
+      window.setTimeout(() => {
+        dragStateRef.current.moved = false
+      }, 0)
+    }
+  }
+
+  const handleCategoryClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (dragStateRef.current.moved) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
   }
 
   return (
@@ -185,12 +267,35 @@ export function ChannelSidebar({
           )}
         </div>
 
-        {/* Horizontally Scrollable Category Pills with Right Fade */}
+        {/* Horizontally Scrollable / Draggable Category Pills */}
         <div className="relative">
+          {canScrollLeft && (
+            <div className="from-card via-card/90 absolute top-0 bottom-0 left-0 z-10 flex items-center bg-gradient-to-r to-transparent pr-3">
+              <button
+                type="button"
+                onClick={() => scrollCategoriesBy(-180)}
+                aria-label="向左滚动分类"
+                className="bg-background/90 text-muted-foreground hover:text-foreground flex size-6 items-center justify-center rounded-full border border-border/60 shadow-xs transition-colors"
+              >
+                <ChevronLeft className="size-3.5" />
+              </button>
+            </div>
+          )}
+
           <div
             ref={categoryBarRef}
-            onWheel={handleCategoryWheel}
-            className="flex items-center gap-1.5 overflow-x-auto pr-6 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            onScroll={updateCategoryScrollButtons}
+            onMouseDown={handleCategoryMouseDown}
+            onMouseMove={handleCategoryMouseMove}
+            onMouseUp={endCategoryDrag}
+            onMouseLeave={endCategoryDrag}
+            onClickCapture={handleCategoryClickCapture}
+            className={cn(
+              'flex select-none items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              canScrollLeft && 'pl-7',
+              canScrollRight && 'pr-7',
+              isDraggingCategories ? 'cursor-grabbing' : 'cursor-grab',
+            )}
           >
             <button
               type="button"
@@ -250,7 +355,19 @@ export function ChannelSidebar({
               )
             })}
           </div>
-          <div className="from-card/90 pointer-events-none absolute top-0 right-0 bottom-0 w-8 bg-gradient-to-l to-transparent" />
+
+          {canScrollRight && (
+            <div className="from-card via-card/90 absolute top-0 right-0 bottom-0 z-10 flex items-center bg-gradient-to-l to-transparent pl-3">
+              <button
+                type="button"
+                onClick={() => scrollCategoriesBy(180)}
+                aria-label="向右滚动分类"
+                className="bg-background/90 text-muted-foreground hover:text-foreground flex size-6 items-center justify-center rounded-full border border-border/60 shadow-xs transition-colors"
+              >
+                <ChevronRight className="size-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

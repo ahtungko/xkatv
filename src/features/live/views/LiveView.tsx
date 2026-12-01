@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import {
   AlertTriangle,
@@ -27,8 +27,11 @@ import type { LiveChannel } from '@/shared/types/live'
 import { cn } from '@/shared/lib'
 import { toast } from 'sonner'
 
+const LIVE_SUBSCRIPTION_STALE_MS = 12 * 60 * 60 * 1000
+
 export default function LiveView() {
   const {
+    subscriptions,
     cachedChannels,
     favoriteChannelUrls,
     activeChannel,
@@ -44,6 +47,7 @@ export default function LiveView() {
   const [playbackMode, setPlaybackMode] = useState<'direct' | 'proxy'>('direct')
   const [reloadNonce, setReloadNonce] = useState(0)
   const [navChannels, setNavChannels] = useState<LiveChannel[]>(cachedChannels)
+  const attemptedSignatureRef = useRef<string | null>(null)
 
   const handleFilteredChannelsChange = useCallback((list: LiveChannel[]) => {
     setNavChannels(list)
@@ -56,26 +60,45 @@ export default function LiveView() {
     }
   }, [activeChannel, cachedChannels, setActiveChannel])
 
-  // 首次进入页面若没有可用频道，或有已启用订阅尚未加载频道，自动拉取并刷新
+  const subscriptionsSignature = useMemo(
+    () =>
+      subscriptions
+        .filter(s => s.isEnabled)
+        .map(s => `${s.id}:${s.url}`)
+        .join('|'),
+    [subscriptions],
+  )
+
+  // 首次进入、全站订阅同步到达、或缓存超过 12 小时时，自动拉取并刷新已启用订阅
   useEffect(() => {
     const state = useLiveStore.getState()
     if (state.isLoading) return
+
     if (state.subscriptions.length === 0) {
-      if (state.cachedChannels.length === 0) {
+      if (state.cachedChannels.length === 0 && attemptedSignatureRef.current !== '__empty__') {
+        attemptedSignatureRef.current = '__empty__'
         void state.initializeEnvSubscriptions()
       }
       return
     }
-    const hasUnloadedEnabledSub = state.subscriptions.some(
-      s => s.isEnabled && (s.channels?.length ?? 0) === 0,
-    )
-    if (
-      (state.cachedChannels.length === 0 && state.subscriptions.some(s => s.isEnabled)) ||
-      hasUnloadedEnabledSub
-    ) {
-      void refreshAllSubscriptions()
+
+    const enabledSubs = state.subscriptions.filter(s => s.isEnabled)
+    if (enabledSubs.length === 0) return
+
+    const now = Date.now()
+    const needsRefresh = enabledSubs.some(sub => {
+      if ((sub.channels?.length ?? 0) === 0) return true
+      const updatedMs = sub.updatedAt ? Date.parse(sub.updatedAt) : NaN
+      return !Number.isFinite(updatedMs) || now - updatedMs > LIVE_SUBSCRIPTION_STALE_MS
+    })
+
+    if (needsRefresh && attemptedSignatureRef.current !== subscriptionsSignature) {
+      attemptedSignatureRef.current = subscriptionsSignature
+      void refreshAllSubscriptions().catch(() => {
+        // Silent background refresh failure keeps any existing cached channels
+      })
     }
-  }, [refreshAllSubscriptions])
+  }, [subscriptionsSignature, refreshAllSubscriptions])
 
   const activeMeta = useMemo(
     () => (activeChannel ? parseChannelMeta(activeChannel) : null),

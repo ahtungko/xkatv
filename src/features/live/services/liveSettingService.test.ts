@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLiveProxyUrl, useSettingStore } from '@/shared/store/settingStore'
 import { useAuthStore } from '@/shared/store/authStore'
+import { useLiveStore } from '@/shared/store/liveStore'
 import {
   parseSettingValue,
   parseLiveProxyUrlValue,
+  parseGlobalLiveSubscriptionsValue,
   fetchRemoteLiveStreamSetting,
   fetchRemoteLiveProxyUrl,
+  fetchRemoteLiveSubscriptions,
   setGlobalLiveStreamEnabled,
   setGlobalLiveProxyUrl,
+  setGlobalLiveSubscriptions,
   initLiveSettingSync,
   resetLiveSettingSyncForTest,
 } from './liveSettingService'
@@ -349,6 +353,115 @@ describe('liveSettingService', () => {
         globalLiveProxyUrl: 'https://live.ixgen.dpdns.org/?url=',
       })
       expect(getLiveProxyUrl()).toBe('https://custom-local.test/?url=')
+    })
+  })
+
+  describe('live subscriptions global sync', () => {
+    it('parseGlobalLiveSubscriptionsValue validates and normalizes items', () => {
+      expect(
+        parseGlobalLiveSubscriptionsValue([
+          { id: 'sub_1', name: '中文台', url: 'https://iptv-org.github.io/iptv/languages/zho.m3u', isEnabled: true },
+          { id: 'bad', name: 'Empty', url: '   ', isEnabled: true },
+        ]),
+      ).toEqual([
+        { id: 'sub_1', name: '中文台', url: 'https://iptv-org.github.io/iptv/languages/zho.m3u', isEnabled: true },
+      ])
+      expect(parseGlobalLiveSubscriptionsValue(null)).toBeNull()
+      expect(parseGlobalLiveSubscriptionsValue([])).toEqual([])
+    })
+
+    it('fetchRemoteLiveSubscriptions applies global list while preserving cached channels for unchanged URLs', async () => {
+      useLiveStore.setState({
+        subscriptions: [
+          {
+            id: 'sub_1',
+            name: '旧名称',
+            url: 'https://example.com/a.m3u',
+            isEnabled: true,
+            channels: [{ id: 'sub_1_c1', name: 'CCTV-1', group: '央视', url: 'https://stream.test/1.m3u8' }],
+            channelCount: 1,
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        cachedChannels: [],
+        activeChannel: null,
+      })
+
+      const mockRpc = vi.fn().mockResolvedValue({
+        data: [
+          { id: 'sub_1', name: '新名称', url: 'https://example.com/a.m3u', isEnabled: true },
+          { id: 'sub_2', name: '港台源', url: 'https://example.com/b.m3u', isEnabled: true },
+        ],
+        error: null,
+      })
+      vi.spyOn(syncClientModule, 'syncClient', 'get').mockReturnValue({
+        rpc: mockRpc,
+      } as unknown as typeof syncClientModule.syncClient)
+
+      const result = await fetchRemoteLiveSubscriptions()
+      expect(result).toHaveLength(2)
+
+      const subs = useLiveStore.getState().subscriptions
+      expect(subs[0]).toMatchObject({
+        id: 'sub_1',
+        name: '新名称',
+        channelCount: 1,
+      })
+      expect(subs[0].channels).toHaveLength(1)
+      expect(subs[1]).toMatchObject({
+        id: 'sub_2',
+        name: '港台源',
+        channelCount: 0,
+        channels: [],
+      })
+    })
+
+    it('setGlobalLiveSubscriptions rejects non-admin users and persists stripped metadata for admin', async () => {
+      await expect(setGlobalLiveSubscriptions([])).rejects.toThrow('仅管理员可以同步全站电视直播源')
+
+      useAuthStore.setState({
+        account: {
+          id: 'admin-1',
+          username: 'admin',
+          role: 'admin',
+          enabled: true,
+          allow_nsfw: true,
+          created_at: '2026-01-01T00:00:00Z',
+          devices: [],
+        },
+        session: { access_token: 'admin-token' } as never,
+        initialized: true,
+        error: null,
+      })
+
+      const mockSetHeader = vi.fn().mockResolvedValue({ error: null })
+      const mockRpc = vi.fn().mockReturnValue({ setHeader: mockSetHeader })
+      vi.spyOn(syncClientModule, 'syncClient', 'get').mockReturnValue({
+        rpc: mockRpc,
+      } as unknown as typeof syncClientModule.syncClient)
+
+      await setGlobalLiveSubscriptions([
+        {
+          id: 'sub_1',
+          name: 'iptv-org',
+          url: 'https://iptv-org.github.io/iptv/languages/zho.m3u',
+          isEnabled: true,
+          channels: [{ id: 'c1', name: 'CCTV-1', group: 'News', url: 'https://stream.test/1.m3u8' }],
+          channelCount: 1,
+        },
+      ])
+
+      expect(mockRpc).toHaveBeenCalledWith('set_site_setting', {
+        p_key: 'live_subscriptions',
+        p_value: [
+          {
+            id: 'sub_1',
+            name: 'iptv-org',
+            url: 'https://iptv-org.github.io/iptv/languages/zho.m3u',
+            isEnabled: true,
+          },
+        ],
+      })
     })
   })
 })
