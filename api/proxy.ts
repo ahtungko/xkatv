@@ -43,6 +43,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     const buffer = Buffer.from(await response.arrayBuffer())
+    if (
+      response.status === 200 &&
+      !contentType.toLowerCase().startsWith('video/') &&
+      buffer.subarray(0, 64).toString('utf8').trimStart().startsWith('#EXTM3U')
+    ) {
+      res.setHeader('Cache-Control', 'no-store')
+      const rewritten = rewriteM3u8Urls(
+        buffer.toString('utf8'),
+        response.url || targetUrl,
+        req.query.native === '1' ? '/proxy?native=1&url=' : '',
+      )
+      return res.status(response.status).send(rewritten)
+    }
     res.status(response.status).send(buffer)
   } catch (error) {
     const { message, cause } = parseProxyError(error)

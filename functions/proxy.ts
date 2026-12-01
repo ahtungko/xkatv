@@ -110,20 +110,24 @@ export const onRequest = async (context: Context) => {
     const timeoutMs = getProxyTimeoutMs(context.env)
     const response = await handleProxyRequest(targetUrl, timeoutMs)
 
-    const contentType = response.headers.get('content-type') || ''
-    const isM3u8 =
+    const contentType = (response.headers.get('content-type') || '').toLowerCase()
+    const isLikelyBinaryMedia =
+      contentType.startsWith('video/') ||
+      contentType.startsWith('audio/') ||
+      contentType.startsWith('image/') ||
+      contentType.includes('mp2t')
+    const isM3u8ByMeta =
       targetUrl.toLowerCase().includes('.m3u8') ||
       contentType.includes('mpegurl') ||
       contentType.includes('x-mpegurl')
 
-    if (isM3u8 && response.status === 200) {
-      let text = await response.text()
+    const buildRewrittenM3u8Response = (rawText: string) => {
       const endpoint = new URL(context.request.url)
       endpoint.searchParams.set('native', '1')
       endpoint.searchParams.delete('url')
       const prefix = endpoint.href + '&url='
-      text = rewriteM3u8Urls(
-        text,
+      const text = rewriteM3u8Urls(
+        rawText,
         response.url || targetUrl,
         new URL(context.request.url).searchParams.get('native') === '1' ? prefix : '',
       )
@@ -131,6 +135,69 @@ export const onRequest = async (context: Context) => {
       newResponse.headers.delete('content-length')
       newResponse.headers.delete('content-encoding')
       newResponse.headers.set('Cache-Control', 'no-store')
+      Object.entries(corsHeaders).forEach(([key, value]) => {
+        newResponse.headers.set(key, value)
+      })
+      return newResponse
+    }
+
+    if (isM3u8ByMeta && response.status === 200) {
+      return buildRewrittenM3u8Response(await response.text())
+    }
+
+    // Sniff extensionless M3U8 playlists (e.g. /163189/ch8 served as text/plain or octet-stream)
+    if (response.status === 200 && !isLikelyBinaryMedia && response.body) {
+      const reader = response.body.getReader()
+      const first = await reader.read()
+      if (first.done) {
+        reader.releaseLock()
+        const emptyResponse = new Response(null, response)
+        Object.entries(corsHeaders).forEach(([key, value]) => {
+          emptyResponse.headers.set(key, value)
+        })
+        return emptyResponse
+      }
+
+      const firstChunk = first.value
+      const head = new TextDecoder().decode(firstChunk.subarray(0, 64)).trimStart()
+      if (head.startsWith('#EXTM3U')) {
+        const chunks: Uint8Array[] = [firstChunk]
+        let totalBytes = firstChunk.byteLength
+        const maxPlaylistBytes = 2 * 1024 * 1024
+        while (totalBytes < maxPlaylistBytes) {
+          const next = await reader.read()
+          if (next.done) break
+          chunks.push(next.value)
+          totalBytes += next.value.byteLength
+        }
+        reader.releaseLock()
+        const merged = new Uint8Array(totalBytes)
+        let offset = 0
+        for (const chunk of chunks) {
+          merged.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        return buildRewrittenM3u8Response(new TextDecoder().decode(merged))
+      }
+
+      const passthroughStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(firstChunk)
+        },
+        async pull(controller) {
+          const next = await reader.read()
+          if (next.done) {
+            controller.close()
+          } else {
+            controller.enqueue(next.value)
+          }
+        },
+        cancel(reason) {
+          return reader.cancel(reason)
+        },
+      })
+
+      const newResponse = new Response(passthroughStream, response)
       Object.entries(corsHeaders).forEach(([key, value]) => {
         newResponse.headers.set(key, value)
       })
